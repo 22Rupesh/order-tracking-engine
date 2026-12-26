@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   api,
+  apiUrl,
   DEMO_MENU,
   KEYS,
   formatClock,
@@ -359,7 +360,9 @@ export default function Demo() {
 
     try {
       es = new EventSource(
-        `/api/orders/${encodeURIComponent(activeOrderId)}/track?token=${encodeURIComponent(session.token)}`
+        apiUrl(
+          `/api/orders/${encodeURIComponent(activeOrderId)}/track?token=${encodeURIComponent(session.token)}`
+        )
       );
     } catch {
       setSseConnected(false);
@@ -832,7 +835,7 @@ export default function Demo() {
             <button type="button" className="btn btn-ghost btn-small" onClick={resetDemoData}>
               Reset demo data
             </button>
-            <a className="btn btn-ghost btn-small" href="/docs">
+            <a className="btn btn-ghost btn-small" href={apiUrl('/docs')}>
               API docs ↗
             </a>
           </div>
@@ -1105,7 +1108,7 @@ export default function Demo() {
           <p className="demo-footnote">
             The interactive demo needs <code>ENABLE_EVAL_ACTORS=true</code> in the server{' '}
             <code>.env</code>. The rest of the website works without it. Looking for raw endpoints?{' '}
-            <a href="/docs">Open Swagger API docs</a>
+            <a href={apiUrl('/docs')}>Open Swagger API docs</a>
             .
           </p>
         </div>

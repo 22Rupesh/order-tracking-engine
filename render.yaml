@@ -1,0 +1,55 @@
+# Render Blueprint: deploy the Tomato Live backend (Express API + SSE + BullMQ workers)
+# with a Render Key Value (Redis-compatible) instance. The frontend is hosted separately
+# on Vercel; see README "Deploying (Vercel + Render)" for the split-deployment walkthrough.
+#
+# One-click launch: https://render.com/deploy?repo=https://github.com/22Rupesh/order-tracking-engine
+# The only secret requested during setup is MONGODB_URI (MongoDB Atlas free M0 replica set).
+# For a single-service deployment (Render serves the SPA too), set buildCommand to
+# "npm ci && npm run build" manually in the Render Dashboard after the Blueprint sync.
+services:
+  - type: web
+    name: tomato-live-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.19.0
+      - key: MONGODB_URI
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-live-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 24h
+      - key: PAYMENT_WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: WEBHOOK_TOLERANCE_SECONDS
+        value: "300"
+      - key: ENABLE_EVAL_ACTORS
+        value: "true"
+      - key: RUN_API
+        value: "true"
+      - key: RUN_WORKERS
+        value: "true"
+      - key: QUEUE_PREFIX
+        value: tomato
+      - key: LLM_API_KEY
+        value: ""
+
+  - type: keyvalue
+    name: tomato-live-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: noeviction
+    persistenceMode: "off"
+    ipAllowList: []

@@ -47,7 +47,7 @@ Built with **ReactJS 19 + React Router 7 + Vite 8** (frontend) and **Node.js (>=
 11. [API Reference](#api-reference)
 12. [Testing & Verification](#testing--verification)
 13. [Load Simulator](#load-simulator)
-14. [Deploying to Render](#deploying-to-render)
+14. [Deploying (Vercel + Render)](#deploying-vercel--render)
 15. [Scripts Reference](#scripts-reference)
 16. [Troubleshooting](#troubleshooting)
 17. [Security Notes](#security-notes)
@@ -57,7 +57,7 @@ Built with **ReactJS 19 + React Router 7 + Vite 8** (frontend) and **Node.js (>=
 
 ## Overview
 
-Tomato Live is a single deployable Node service (API + SSE gateway + BullMQ workers + bundled website) for food-delivery order dispatch and live tracking.
+Tomato Live is a single deployable Node service (API + SSE gateway + BullMQ workers + bundled website) for food-delivery order dispatch and live tracking. The ReactJS SPA can also be hosted separately on Vercel with `VITE_API_BASE_URL` pointing at the Render backend — see [Deploying (Vercel + Render)](#deploying-vercel--render).
 
 **Core capabilities**
 
@@ -125,7 +125,7 @@ flowchart LR
 
 | Layer | Choice |
 |---|---|
-| **Frontend** | **ReactJS 19** (JSX, `react` + `react-dom`) + React Router 7 + Vite 8 in `client/`; hand-written CSS; served by Express from `client/dist` at `/` and `/demo` |
+| **Frontend** | **ReactJS 19** (JSX, `react` + `react-dom`) + React Router 7 + Vite 8 in `client/`; hand-written CSS; served by Vercel (split deploy) or by Express from `client/dist` at `/` and `/demo` (single service) |
 | Backend runtime | Node.js `>= 20` (ESM JavaScript + JSDoc), verified on Node 22.19.0 |
 | HTTP API | Express 5, Zod 3 validation, CORS |
 | Database | MongoDB 8 replica set (required for transactions), Mongoose 8 |
@@ -135,7 +135,7 @@ flowchart LR
 | Docs | swagger-ui-express + hand-authored OpenAPI 3.1 |
 | AI support | Deterministic tool layer + optional OpenAI-compatible LLM (Groq `openai/gpt-oss-20b` default) |
 | Tests/tooling | Vitest 3, Supertest 7, ESLint 9 |
-| Deployment | Render Web Service + managed MongoDB/Redis (settings in [Deploying to Render](#deploying-to-render)) |
+| Deployment | **Vercel** (static ReactJS SPA) + **Render** Web Service & Key Value Redis (`render.yaml` Blueprint) + **MongoDB Atlas** M0 replica set — see [Deploying (Vercel + Render)](#deploying-vercel--render) |
 | License | MIT ([`LICENSE`](./LICENSE)) |
 
 > **ReactJS vs JavaScript on GitHub:** GitHub's language bar uses Linguist, which classifies `.js` / `.jsx` files as JavaScript — React is a UI library, not a separate Linguist language. The frontend here is **ReactJS 19** (JSX in `client/src/`, see `client/package.json`), and the badges at the top plus the table below list ReactJS and every other tool used.
@@ -169,7 +169,9 @@ flowchart LR
 | **ESLint** (`@eslint/js`, `globals`) | `^9.18.0`, `^15.14.0` | Static analysis (`npm run lint`, flat config) |
 | **Docker Compose** (optional) | `mongo:8.0`, `redis:7.4-alpine` | Optional infrastructure alternative; not required thanks to `npm run local:up` |
 | **OpenAI-compatible LLM API** (optional) | Groq `openai/gpt-oss-20b` default | Optional tool-calling layer for AI support when `LLM_API_KEY` is set; deterministic fallback otherwise |
-| **Render** | — | Target deployment platform for the single Node web service |
+| **Render** | — | Backend hosting (Express API + SSE + BullMQ workers) + Key Value Redis via the `render.yaml` Blueprint |
+| **Vercel** | — | Frontend hosting for the ReactJS SPA (`vercel.json` / `client/vercel.json`, `VITE_API_BASE_URL` -> Render API) |
+| **MongoDB Atlas** | — | Managed MongoDB replica set (free M0) for the production `MONGODB_URI` |
 
 ---
 
@@ -183,6 +185,8 @@ flowchart LR
 ├── LICENSE                    # MIT License (Copyright (c) 2026 22Rupesh)
 ├── docker-compose.yml         # Optional MongoDB 8 replica set (rs0) + Redis (noeviction)
 ├── .env.example               # All supported environment variables
+├── render.yaml                # Render Blueprint: backend web service + Key Value Redis
+├── vercel.json                # Vercel config when Root Directory is the repo root
 ├── .gitignore                 # Excludes .env, .local, node_modules, logs, dist, coverage
 ├── eslint.config.js
 ├── vitest.config.js
@@ -192,10 +196,12 @@ flowchart LR
 │   ├── local-services.js      # Docker-free local Redis + MongoDB replica-set launcher
 │   ├── simulator.js           # Real-HTTP load simulator (100 riders / 300 orders)
 │   └── smoke.js               # Live 20-check end-to-end smoke test (npm run smoke)
-├── client/                    # React 19 + Vite 8 website (built to client/dist, served at /)
+├── client/                    # React 19 + Vite 8 website (built to client/dist; Vercel or Express serves it)
 │   ├── index.html
 │   ├── package.json
 │   ├── package-lock.json
+│   ├── .env.example           # VITE_API_BASE_URL for split Vercel + Render deployments
+│   ├── vercel.json            # Vercel config when Root Directory is client (/demo SPA rewrite)
 │   ├── vite.config.js         # Dev proxy for /api, /healthz, /docs, /openapi.json -> :4000
 │   ├── public/favicon.svg
 │   └── src/
@@ -337,7 +343,7 @@ Set `MONGODB_URI` (a replica-set URI, e.g. Atlas) and `REDIS_URL` in `.env`, the
 | Worker only | `npm run worker` | Sets `RUN_API=false`; no HTTP listener |
 | Local services + watch | `npm run local:dev` | Runs `local:up` then `node --watch server/src/server.js` |
 | Website hot-reload dev server | `npm run client:dev` | Vite on `:5173`, proxies `/api`, `/healthz`, `/docs`, `/openapi.json` to `http://127.0.0.1:4000` |
-| Build website | `npm run build` | Installs client deps if needed, builds `client/dist` |
+| Build website | `npm run build` | Runs `npm --prefix client ci` (clean locked install) and builds `client/dist` |
 
 **Split API + worker example (bash):**
 
@@ -365,11 +371,15 @@ The bundled client (`client/`) is a React 19 + Vite 8 single-page app with no ex
 | `/docs/openapi.json` | OpenAPI 3.1 spec |
 | `/healthz` | Health JSON |
 
+### Split hosting (Vercel frontend + Render backend)
+
+`client/src/lib/api.js` exposes `apiUrl(path)`, used by every API call, SSE stream (`EventSource`), `/healthz` poll and `/docs` link. When `VITE_API_BASE_URL` is set at build time (e.g. `https://<backend>.onrender.com`), all of those point at the Render backend; when it is empty, they stay same-origin (local Vite proxy or single-service Express). See [Deploying (Vercel + Render)](#deploying-vercel--render). The API enables CORS (`cors()`), and SSE authenticates with `?token=<jwt>` so cross-origin `EventSource` works.
+
 ### SPA serving behavior
 
 - `GET /` returns `200 text/html` with the built SPA when `client/dist/index.html` exists; otherwise `302 /docs`.
 - Extension-less non-API GET paths (including `/demo`) return the SPA. `/api/*`, `/docs*`, `/healthz` and missing static files keep their normal handlers/JSON 404 envelopes.
-- `client/dist/` and `client/node_modules/` are gitignored; run `npm run build` after cloning or let the Render build command do it.
+- `client/dist/` and `client/node_modules/` are gitignored; run `npm run build` after cloning, let Vercel build it (`vercel.json` / `client/vercel.json`), or use the single-service Render build command `npm ci && npm run build`.
 
 ### How the demo works (every step is a real API call)
 
@@ -383,7 +393,7 @@ The bundled client (`client/`) is a React 19 + Vite 8 single-page app with no ex
    - The assigned rider streams `POST /api/riders/:id/location` pings toward the drop-off, marks `PICKED_UP` (~25% of the way) and `DELIVERED` on arrival.
    - Idle demo riders send a location heartbeat every 12 s so the offline sweeper (`RIDER_OFFLINE_SECONDS=60`) keeps them dispatchable.
    - The live panel shows a stepper, totals, live ETA, an SVG map with kitchen/drop-off/rider markers, the audit timeline and the raw SSE wire log.
-6. **SSE tracking** — `new EventSource('/api/orders/:id/track?token=<customer JWT>')` receives `snapshot`, `status`, `location`, `eta`, `assignment` plus offer/dispatch lifecycle events, with 1.8 s REST polling as a safety net.
+6. **SSE tracking** — `new EventSource(apiUrl('/api/orders/:id/track?token=<customer JWT>'))` receives `snapshot`, `status`, `location`, `eta`, `assignment` plus offer/dispatch lifecycle events, with 1.8 s REST polling as a safety net.
 7. **Grounded AI support** — `POST /api/support/ask` for the active order (quick chips: where is my order, why delayed, when will it arrive). Answers display the detected `delay_reason`, `eta_seconds`, `status`, `grounded` flag and `tool_calls_used`.
 8. **Recent orders** — the last 10 orders placed in this browser are remembered under `tomato.orders.v1` (the API has no list-orders endpoint); reset demo data clears kitchen/order/support state.
 
@@ -457,6 +467,12 @@ All variables are validated at startup by `server/src/config/env.js` (Zod). `.en
 | `LLM_API_KEY` | empty | Empty -> deterministic tool-only support; set -> tool-calling LLM with grounding fallback |
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Model name |
 | `LLM_TIMEOUT_MS` | `8000` | Per-request LLM timeout |
+
+### Frontend build (Vercel)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VITE_API_BASE_URL` | empty | Build-time backend origin for split hosting (e.g. `https://<backend>.onrender.com`); empty = same-origin relative URLs. Documented in `client/.env.example`; Vite inlines it at build time and the backend does not read it. |
 
 `APP_NAME` is listed in `.env.example` for deployment metadata and is not parsed by the runtime.
 
@@ -953,70 +969,113 @@ Exit code is `0` only when `ok` is `true` (all orders delivered, zero double ass
 
 ---
 
-## Deploying to Render
+## Deploying (Vercel + Render)
 
-> Single Node Web Service + managed MongoDB replica set + managed Redis. Nothing is deployed automatically by the repository; follow these steps with your own Render/Atlas credentials.
+Recommended topology: **Vercel** serves the static ReactJS SPA (`client/`), **Render** runs the backend (`tomato-live-api`: Express API + SSE gateway + BullMQ workers) with a Render Key Value Redis (`tomato-live-redis`), and **MongoDB Atlas** provides the managed replica set. The API has CORS enabled, so the Vercel origin can call the Render origin directly. Nothing is deployed automatically by this repository; the steps below use your own Vercel, Render and Atlas accounts.
 
-### 1. Push to GitHub (this repo)
+Deployment files already in the repo:
 
-```bash
-git remote -v   # origin -> https://github.com/22Rupesh/order-tracking-engine.git
-git push -u origin main
-```
+| File | Purpose |
+|---|---|
+| `render.yaml` | Render Blueprint: free Node web service `tomato-live-api` (region `oregon`, `npm ci`, `npm start`, health `/healthz`) + free Key Value `tomato-live-redis` (`maxmemoryPolicy: noeviction`, internal-only), auto-generates `JWT_SECRET`, and prompts once for `MONGODB_URI` |
+| `client/vercel.json` | Vercel config when the project Root Directory is `client/` (Vite auto-detected; `/demo` rewrite to `/index.html`) |
+| `vercel.json` | Vercel config when the project Root Directory is the repo root (`npm --prefix client ci`, `npm --prefix client run build`, output `client/dist`, `/demo` rewrite) |
+| `client/.env.example` | Documents `VITE_API_BASE_URL` for the split frontend -> backend connection |
 
-Verify no secrets are tracked before pushing:
+> **Single-service alternative:** to host everything on one origin, skip Vercel and create the Render Web Service with build command `npm ci && npm run build`. Express then serves the React SPA at `/` and `/demo` alongside the API. The `render.yaml` Blueprint is tuned for the split deployment, so it only runs `npm ci` on the backend side.
 
-```bash
-# Bash
-git ls-files | grep -x '.env'                    # must print nothing
-# PowerShell
-git ls-files | Select-String -Pattern '^\.env$'  # must print nothing
-```
+### 1. Create a free MongoDB Atlas replica set
 
-### 2. Provision managed MongoDB + Redis
+1. Sign in at [cloud.mongodb.com](https://cloud.mongodb.com) -> **Create** -> **M0 Free** (pick a region near Render's `oregon`, e.g. AWS `us-west-2`), and create the cluster.
+2. **Database Access** -> add a database user with a strong password.
+3. **Network Access** -> **Add IP Address** -> allow `0.0.0.0/0` (needed for Render's egress on the free plan; restrict this later for production).
+4. **Connect** -> **Drivers** -> copy the SRV URI and add the database name `tomato_live` before the `?`:
 
-- **MongoDB Atlas** (free M0 is a replica set): create cluster + DB user, allow Render egress (or `0.0.0.0/0` for a demo), copy URI:
-  `mongodb+srv://<user>:<pass>@<cluster>/tomato_live?retryWrites=true&w=majority`
-- **Redis** (Render Key Value, Upstash, etc.): set `maxmemory-policy noeviction`; copy the URL (`rediss://...` if TLS).
+   ```text
+   mongodb+srv://<user>:<password>@<cluster-host>/tomato_live?retryWrites=true&w=majority
+   ```
 
-### 3. Create the Render Web Service
+   Atlas clusters are replica sets, so multi-document transactions and the startup replica-set assertion work. URL-encode special characters in the password.
 
-- New > Web Service, connect `22Rupesh/order-tracking-engine`.
-- Runtime: **Node**. Build command: **`npm ci && npm run build`**. Start command: **`npm start`**. Health check path: **`/healthz`**.
-- Render installs root + `client/` dependencies and builds the React SPA into `client/dist`, served by Express at `/` and `/demo` on the same origin as the API.
-- Environment variables:
+### 2. Deploy the backend + Redis on Render (Blueprint, ~2 minutes)
+
+1. Open the one-click Blueprint link (or Render Dashboard -> **New +** -> **Blueprint** -> connect `22Rupesh/order-tracking-engine`):
+
+   **https://render.com/deploy?repo=https://github.com/22Rupesh/order-tracking-engine**
+
+2. Sign in with GitHub and grant Render access to the repository. Render reads `render.yaml` from `main` and shows two resources: `tomato-live-api` (Web Service, Free, Oregon) and `tomato-live-redis` (Key Value, Free 25 MB, `noeviction`).
+3. When prompted, paste the Atlas URI into `MONGODB_URI` — the only secret Render asks for. `JWT_SECRET` is generated automatically, and `REDIS_URL` is wired from `tomato-live-redis` over Render's private network.
+4. Click **Apply / Deploy** and wait for the build (`npm ci`) and the `/healthz` health check to pass. Copy the service URL from the dashboard — it is usually `https://tomato-live-api.onrender.com`, but Render appends a suffix if the name is already taken, so always use the exact URL shown.
+5. Sanity-check from your machine (free Render services cold-start in ~30–60 s after 15 minutes of inactivity, so the first request may be slow):
+
+   ```bash
+   curl https://<backend>.onrender.com/healthz
+   # -> {"status":"ok","mongo":"connected","redis":"ready","workers":true}
+   curl.exe -I https://<backend>.onrender.com/docs           # 200 Swagger UI
+   curl https://<backend>.onrender.com/docs/openapi.json     # OpenAPI 3.1, 13 paths
+   curl.exe -I https://<backend>.onrender.com/               # 302 -> /docs (the SPA lives on Vercel)
+   ```
+
+6. Optional: run the live smoke test / simulator against the deployment (`ENABLE_EVAL_ACTORS=true` is already set in `render.yaml`):
+
+   ```bash
+   npm run smoke -- --url https://<backend>.onrender.com
+   npm run simulate -- --url https://<backend>.onrender.com --riders 20 --orders 60 --duration 30
+   ```
+
+Blueprint environment variables (already in `render.yaml`; adjust in the Render Dashboard if you deploy manually):
 
 | Key | Value |
 |---|---|
 | `NODE_ENV` | `production` |
-| `MONGODB_URI` | Atlas replica-set URI |
-| `REDIS_URL` | Managed Redis URL (`noeviction`) |
-| `JWT_SECRET` | 32+ random characters |
-| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (or your production secret; must match simulator/webhook clients) |
-| `ENABLE_EVAL_ACTORS` | `true` to enable `/api/eval/actors`, the `/demo` page and `/api/web/demo/pay/:id`; `false` disables both (the demo page shows a notice) |
-| `RUN_API` | `true` |
-| `RUN_WORKERS` | `true` |
+| `NODE_VERSION` | `22.19.0` |
+| `MONGODB_URI` | Atlas SRV URI (prompted at Blueprint creation) |
+| `REDIS_URL` | wired from `tomato-live-redis` (`fromService.property: connectionString`) |
+| `JWT_SECRET` | `generateValue: true` (256-bit random) |
+| `JWT_EXPIRES_IN` | `24h` |
+| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (change for production; must match the simulator/webhook clients) |
+| `WEBHOOK_TOLERANCE_SECONDS` | `300` |
+| `ENABLE_EVAL_ACTORS` | `true` (enables `/api/eval/actors`, the `/demo` backend and `/api/web/demo/pay/:id`; set `false` to remove the public eval/demo surface) |
+| `RUN_API`, `RUN_WORKERS` | `true`, `true` (API, SSE, workers and schedulers all run in this one web service) |
 | `QUEUE_PREFIX` | `tomato` |
-| `LLM_API_KEY` | optional (leave empty for deterministic support) |
-| Other tuning vars | defaults from `.env.example` are fine |
+| `LLM_API_KEY` | empty (deterministic support); add a Groq key in the dashboard to enable the tool-calling LLM |
 
-- Deploy, then verify from your machine:
+> Notes: Render sets `PORT` automatically, so do not set it in the dashboard. Free web services spin down after 15 minutes without traffic and wake on the next request (the first `/healthz` may take ~30–60 s). While asleep, workers and schedulers are paused with the service.
 
-```bash
-curl https://<your-service>.onrender.com/healthz
-curl.exe -I https://<your-service>.onrender.com/               # 200 text/html (website)
-curl.exe -I https://<your-service>.onrender.com/docs           # 200 Swagger UI
-curl https://<your-service>.onrender.com/docs/openapi.json
-```
+### 3. Point the Vercel frontend at the Render backend
 
-- Optional live smoke / simulator against the deployment:
+1. Vercel Dashboard -> your project -> **Settings** -> **Environment Variables** -> add `VITE_API_BASE_URL` = `https://<backend>.onrender.com` (no trailing slash) for **Production** (add it for Preview too if you use preview deployments).
+2. Confirm the project's **Root Directory**:
+   - Repo root (`./`) — uses the tracked root `vercel.json` (`npm --prefix client ci`, `npm --prefix client run build`, output `client/dist`, `/demo` SPA rewrite); or
+   - `client/` — Vercel auto-detects Vite and uses `client/vercel.json` for the `/demo` rewrite.
 
-```bash
-npm run smoke -- --url https://<your-service>.onrender.com
-npm run simulate -- --url https://<your-service>.onrender.com --riders 20 --orders 60 --duration 30
-```
+   Both configurations are supported; the Vercel build needs no backend code. (The old `client/package.json` accidentally listed the repo root as a `file:..` dependency; that stray link was removed so Vercel installs only React/Vite packages.)
+3. **Redeploy** the project (Deployments -> ... -> Redeploy, or push a commit). Vite inlines `VITE_API_BASE_URL` at build time, so adding the variable alone does not update the existing bundle.
+4. Verify the split deployment:
+   - Open the Vercel URL: the header health pill turns live (it polls `apiUrl('/healthz')`) and the footer API docs links open the Render `/docs`.
+   - Open `https://<vercel-app>/demo`, place a demo order and watch SSE updates arrive from the Render backend.
+   - If the SPA calls the Vercel origin `/api/*` and gets 404s, `VITE_API_BASE_URL` was missing at build time — set it and redeploy.
 
-Share the deployed base URL with the evaluator.
+### 4. Deploy the frontend on Vercel (if not deployed yet)
+
+1. [vercel.com/new](https://vercel.com/new) -> import `22Rupesh/order-tracking-engine`.
+2. Framework preset: **Vite** (auto-detected when Root Directory is `client/`), or **Other** with the root `vercel.json`; build command/output come from the config file.
+3. Add `VITE_API_BASE_URL` (step 3) before the first deploy, then **Deploy**.
+4. Optional: test the same production build locally before pushing:
+
+   ```bash
+   npm --prefix client ci
+   VITE_API_BASE_URL=https://<backend>.onrender.com npm --prefix client run build
+   # PowerShell: $env:VITE_API_BASE_URL="https://<backend>.onrender.com"; npm --prefix client run build
+   ```
+
+### 5. Optional: manual Render setup (without the Blueprint)
+
+- **Key Value**: New + -> Key Value -> Free, region `oregon`, max memory policy `noeviction`, persistence off, IP allow list empty (private network only).
+- **Web Service**: New + -> Web Service -> connect the repo -> Runtime **Node**, region `oregon`, build command **`npm ci`**, start command **`npm start`**, health check path **`/healthz`** (use build command `npm ci && npm run build` if you want Express to serve the SPA too).
+- Add the environment variables from the table above, using the Key Value's **internal** connection string for `REDIS_URL`.
+
+Share the deployed backend base URL (and the Vercel URL) with the evaluator.
 
 ---
 
@@ -1036,9 +1095,9 @@ Share the deployed base URL with the evaluator.
 | `npm run lint` | ESLint over the repo |
 | `npm run smoke` | Live 20-check end-to-end smoke test against a running server (`-- --url <base>`) |
 | `npm run simulate -- [flags]` | Real-HTTP load simulator |
-| `npm run build` | Install client deps if needed + build the website into `client/dist` |
+| `npm run build` | Clean-installs client deps from `client/package-lock.json` (`npm --prefix client ci`) + builds the website into `client/dist` |
 | `npm run client:dev` | Vite dev server for the website on `:5173` (proxies API to `:4000`) |
-| `npm run client:install` / `client:build` | Install / build only the React client under `client/` |
+| `npm run client:install` / `client:build` | Clean-install (`npm ci`) / build only the React client under `client/` |
 
 ---
 
@@ -1064,6 +1123,17 @@ Share the deployed base URL with the evaluator.
 | Simulator sees foreign offers | Use a fresh `--near-lat/--near-lng` (default is a fresh area) or restart with a clean eval namespace; old online actors from prior runs may otherwise receive offers. |
 | Windows PowerShell `curl -I` fails | Use `curl.exe` (PowerShell's `curl` alias does not accept `-I`/`-H` the same way). |
 
+### Deployment (Vercel + Render)
+
+| Symptom | Fix |
+|---|---|
+| Vercel site loads but the health pill is offline and `/demo` API calls return 404 | `VITE_API_BASE_URL` was not set at build time. Add it in Vercel -> Settings -> Environment Variables (`https://<backend>.onrender.com`, no trailing slash) and redeploy. |
+| Vercel build installs backend packages or fails around `file:..` | Ensure Root Directory is either repo root (tracked `vercel.json` runs `npm --prefix client ci`) or `client/` (Vite preset). The stray `tomato-live: file:..` dependency was removed from `client/package.json`; if an old project cached it, trigger a clean redeploy. |
+| Render deploy fails its health check or `/healthz` returns 503 | Check Render logs. `MONGODB_URI` must be an Atlas replica-set SRV URI with the database user password URL-encoded; allow `0.0.0.0/0` in Atlas Network Access; `REDIS_URL` must be the same-region Key Value connection string with `noeviction`; `RUN_WORKERS=true`. `/healthz` stays 503 until Mongo, Redis and workers are all ready. |
+| First request to Render after a quiet period returns 502/503 or times out | The free web service spun down after 15 minutes of inactivity; wait ~30–60 s for it to wake and retry. While asleep, BullMQ workers and schedulers are paused with the service. |
+| `curl.exe -I https://<backend>.onrender.com/` returns `302` to `/docs` | Expected for the split deployment (SPA is hosted on Vercel). For single-service hosting, set the Render build command to `npm ci && npm run build` so `client/dist` exists. |
+| Demo/SSE works on localhost but not from the Vercel domain | Confirm `VITE_API_BASE_URL` equals the Render `https://` origin (no trailing slash) and that the Vercel deployment was rebuilt after setting it; cross-origin SSE needs `ENABLE_EVAL_ACTORS=true` on the backend for the demo actors and CORS is already enabled server-side. |
+
 ### Tests and smoke
 
 | Symptom | Fix |
@@ -1071,7 +1141,7 @@ Share the deployed base URL with the evaluator.
 | `npm test` has random failures in sweeper / scheduler / LLM timing tests | Stop any running `npm start`, `npm run dev`, `npm run worker` or stray `node server/src/server.js` process before running tests. The test suite needs exclusive access to local Redis hot keys. Check with `Get-Process node` (PowerShell) or `ps aux \| grep node`. |
 | Tests fail with `ECONNREFUSED 127.0.0.1:27017/27018` or `6379` | Redis/MongoDB are not running or `.env` points to the wrong ports. Run `npm run local:up` and check `npm run local:status`. |
 | Tests fail because MongoDB is not a replica set (`Transaction numbers are only allowed on a replica set member or mongos`) | Start MongoDB with `--replSet rs0` and run `rs.initiate` (use `npm run local:up` or Docker Compose). |
-| `npm run build` fails in `client/` | Delete `client/node_modules` and rerun `npm run build` (`npm --prefix client install` runs automatically). |
+| `npm run build` fails in `client/` | Delete `client/node_modules` and rerun `npm run build` (`npm --prefix client ci` runs automatically). Do not run `npm --prefix client install` from the repo root: npm would treat the root package as a `file:..` dependency and re-add it to `client/package.json`. |
 | `npm run smoke` fails at eval actors with 404 | Server is not running with `ENABLE_EVAL_ACTORS=true` in the same environment (`.env`) as the server; restart the server. |
 | `npm run smoke` gets `429 RATE_LIMITED` on register | Per-IP auth limit (`RATE_LIMIT_AUTH_PER_MIN`, default 20/min) is exhausted. Wait for the 60 s window or restart the server/test window. |
 | `npm run smoke` times out waiting for an offer | Ensure `RUN_WORKERS=true` and Redis is reachable by the server. The smoke script seeds its own riders in a fresh random area each run, so earlier actors cannot intercept the offer; if it still times out, restart the server and rerun. |

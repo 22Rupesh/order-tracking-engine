@@ -1,5 +1,20 @@
 // Small browser API client + shared formatting helpers for the Tomato Live website.
 
+// Base URL of the Tomato Live API. Empty in local dev and single-service mode
+// (Vite proxies to :4000; Express serves the SPA from the same origin). Set
+// VITE_API_BASE_URL (e.g. https://tomato-live-api.onrender.com) when the SPA is
+// hosted separately from the backend (Vercel frontend + Render backend).
+const RAW_API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+export const API_BASE = String(RAW_API_BASE).trim().replace(/\/+$/, '');
+
+/** Resolves an API/docs/health path against VITE_API_BASE_URL, or keeps it same-origin. */
+export function apiUrl(path) {
+  if (!path) return path;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//')) return path;
+  if (!API_BASE) return path;
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export class ApiError extends Error {
   /**
    * @param {string} code
@@ -29,7 +44,7 @@ export async function api(path, { method = 'GET', token, body, headers = {}, sig
     finalHeaders['Content-Type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const res = await fetch(path, { method, headers: finalHeaders, body: payload, signal });
+  const res = await fetch(apiUrl(path), { method, headers: finalHeaders, body: payload, signal });
   const text = await res.text();
   let data = null;
   if (text) {

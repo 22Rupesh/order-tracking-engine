@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { apiUrl } from '../lib/api.js';
 
 /**
- * Polls GET /healthz and renders a compact status pill.
+ * Polls GET /healthz (from the configured API origin when hosted separately).
  */
 export default function HealthPill() {
   const [state, setState] = useState({ status: 'loading', data: null });
@@ -11,7 +12,7 @@ export default function HealthPill() {
     let timer = null;
     const check = async () => {
       try {
-        const res = await fetch('/healthz', { headers: { Accept: 'application/json' } });
+        const res = await fetch(apiUrl('/healthz'), { headers: { Accept: 'application/json' } });
         const data = await res.json().catch(() => null);
         if (cancelled) return;
         setState({ status: res.ok && data?.status === 'ok' ? 'ok' : 'warn', data });

@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { apiUrl } from '../lib/api.js';
 
 const FEATURES = [
   {
@@ -207,7 +208,7 @@ export default function Home() {
               <Link to="/demo" className="btn btn-primary btn-big">
                 Try the live demo →
               </Link>
-              <a href="/docs" className="btn btn-ghost btn-big">
+              <a href={apiUrl('/docs')} className="btn btn-ghost btn-big">
                 Explore API docs
               </a>
             </div>
@@ -390,7 +391,7 @@ export default function Home() {
             <Link to="/demo" className="btn btn-light btn-big">
               Open the live demo →
             </Link>
-            <a href="/docs" className="btn btn-outline-light btn-big">
+            <a href={apiUrl('/docs')} className="btn btn-outline-light btn-big">
               API reference
             </a>
           </div>

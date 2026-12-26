@@ -20,10 +20,10 @@
     "local:status": "node scripts/local-services.js status",
     "local:down": "node scripts/local-services.js down",
     "local:dev": "node scripts/local-services.js up && node --watch server/src/server.js",
-    "build": "npm --prefix client install --no-audit --no-fund && npm --prefix client run build",
+    "build": "npm --prefix client ci --no-audit --no-fund && npm --prefix client run build",
     "client:dev": "npm --prefix client run dev",
     "lint": "eslint .",
-    "client:install": "npm --prefix client install",
+    "client:install": "npm --prefix client ci --no-audit --no-fund",
     "client:build": "npm --prefix client run build"
   },
   "dependencies": {

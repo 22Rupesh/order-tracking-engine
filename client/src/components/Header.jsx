@@ -1,4 +1,5 @@
 import { Link, NavLink } from 'react-router-dom';
+import { apiUrl } from '../lib/api.js';
 import TomatoLogo from './TomatoLogo.jsx';
 import HealthPill from './HealthPill.jsx';
 
@@ -22,7 +23,7 @@ export default function Header() {
           >
             Live demo
           </NavLink>
-          <a className="nav-link" href="/docs">
+          <a className="nav-link" href={apiUrl('/docs')}>
             API docs
           </a>
         </nav>
