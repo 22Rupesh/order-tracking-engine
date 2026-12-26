@@ -50,11 +50,12 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 ├── README.md
 ├── docker-compose.yml         # MongoDB 8 replica set (rs0) + Redis (noeviction)
 ├── .env.example               # All supported environment variables (copy to .env)
-├── .gitignore                 # Excludes .env, node_modules, logs, dist, coverage
+├── .gitignore                 # Excludes .env, .local, node_modules, logs, dist, coverage
 ├── eslint.config.js
 ├── vitest.config.js
 ├── package.json
 ├── scripts/
+│   ├── local-services.js      # Docker-free local Redis + MongoDB replica-set launcher
 │   └── simulator.js           # Real-HTTP load simulator (100 riders / 300 orders)
 └── server/
     ├── src/
@@ -92,37 +93,66 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 
 ---
 
-## Quick Start (Docker Compose)
+## Quick Start (No Docker Required)
 
-Prerequisites: Docker with Compose, Node.js >= 20.
+Prerequisites: Node.js >= 20, MongoDB 8 (`mongod`), and Redis 7.4+ / Memurai (or a portable Redis build under `.local/tools/redis/`). **Docker and Docker Compose are not required.**
 
 ```bash
-# 1. Start MongoDB 8 single-node replica set (rs0) and Redis (noeviction)
-docker compose up -d
-
-# 2. Install dependencies
+# 1. Install dependencies
 npm install
 
-# 3. Configure environment
-cp .env.example .env
-# Edit .env: set a strong JWT_SECRET (at least 16 chars, recommend 32+ random chars)
+# 2. Start local Redis + a single-node MongoDB replica set (rs0) in the background
+npm run local:up
+# -> finds local mongod (PATH / Program Files) and redis-server (PATH / Memurai / .local/tools/redis)
+# -> creates .env from .env.example with a random JWT_SECRET if .env does not exist
+# -> stores data/logs under .local/ (gitignored) and initiates replica set rs0 via the Node driver
 
-# 4. Start the API + workers (single process)
+# 3. Start the API + workers
 npm start
-# or: npm run dev   (Node --watch)
+# or: npm run local:dev   (runs local:up, then node --watch server/src/server.js)
 ```
 
-Check it:
+Check the stack:
 
 ```bash
+npm run local:status    # Redis, MongoDB replica-set primary, and GET /healthz
+
 curl http://localhost:4000/healthz
 # {"status":"ok","mongo":"connected","redis":"ready","workers":true}
 
-curl -I http://localhost:4000/docs               # HTTP/1.1 200 OK (no redirect)
-curl http://localhost:4000/docs/openapi.json      # OpenAPI 3.1 JSON
+curl -I http://localhost:4000/docs              # HTTP/1.1 200 OK (no redirect)
+curl http://localhost:4000/docs/openapi.json    # OpenAPI 3.1 JSON
 ```
 
 Open Swagger UI at <http://localhost:4000/docs>.
+
+`npm run local:up` only starts services that are not already reachable. `npm run local:down` stops only processes it started itself (tracked in `.local/pids.json`); externally started Redis/MongoDB is left untouched.
+
+### No-Docker options and manual setup
+
+- **Use an existing local Redis + MongoDB replica set**: set `MONGODB_URI` / `REDIS_URL` in `.env` and run `npm start`. MongoDB must be a replica set (`--replSet rs0` + `rs.initiate`), not standalone, because orders use transactions.
+- **Binary overrides**: `REDIS_SERVER_BIN` (e.g. `C:\path\to\redis-server.exe`) and `MONGOD_BIN` (e.g. `C:\Program Files\MongoDB\Server\8.0\bin\mongod.exe`). If Redis is not installed, put a portable Redis build under `.local/tools/redis/` (auto-detected, gitignored).
+- **Manual startup** (if you prefer not to use `local:up`):
+  ```bash
+  redis-server --appendonly yes --maxmemory-policy noeviction
+  mongod --replSet rs0 --port 27017 --bind_ip 127.0.0.1 --dbpath C:\data\tomato-mongo
+  # once, with any MongoDB client:
+  mongosh --port 27017 --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+  ```
+- **Verified local setup**: on Windows this repo ran with Redis 8.12.2 on `127.0.0.1:6379` and MongoDB 8.0 replica set `rs0` on `127.0.0.1:27018` (`.env` points there). Any ports work as long as `.env` matches and the ports are free.
+- The local manager is plain Node and works on Windows, macOS and Linux (searches `PATH`, Homebrew/standard paths, Windows Program Files, and `.local/tools/`).
+
+### Optional: Docker Compose alternative
+
+If Docker with Compose is available and you prefer containers, `docker-compose.yml` starts MongoDB 8 (`rs0`) and Redis (`noeviction`) on ports 27017/6379:
+
+```bash
+docker compose up -d
+cp .env.example .env   # edit JWT_SECRET; default MONGODB_URI/REDIS_URL match the compose ports
+npm start
+```
+
+> **Never commit `.env`.** `.gitignore` excludes `.env`, `.env.*` (except `.env.example`) and `.local/`.
 
 ### Running a dedicated worker process
 
@@ -135,43 +165,6 @@ RUN_API=true RUN_WORKERS=false npm start
 # Worker process only (no HTTP listener)
 npm run worker        # sets RUN_API=false and starts workers + schedulers
 ```
-
----
-
-## Local Setup Without Docker (Windows / Linux / macOS)
-
-MongoDB transactions require a replica set, even for a single node. If Docker is unavailable:
-
-1. **Redis** - start Redis 7.4+ (or Valkey) on port 6379 with AOF persistence and eviction disabled:
-   ```bash
-   redis-server --appendonly yes --maxmemory-policy noeviction
-   ```
-   On Windows, the Redis 8.x MSYS2/zip distribution or Memurai works; verify with `redis-cli PING` -> `PONG`.
-2. **MongoDB 8.0 replica set**:
-   ```bash
-   mkdir -p C:\data\tomato-mongo
-   mongod --replSet rs0 --port 27017 --bind_ip 127.0.0.1 --dbpath C:\data\tomato-mongo
-   # In another terminal, once:
-   mongosh --port 27017 --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-   ```
-   Confirm `rs.status()` reports `PRIMARY` / `isWritablePrimary: true`.
-3. Create `.env` from `.env.example` and set:
-   ```dotenv
-   PORT=4000
-   MONGODB_URI=mongodb://127.0.0.1:27017/tomato_live?replicaSet=rs0
-   REDIS_URL=redis://127.0.0.1:6379
-   JWT_SECRET=<at-least-32-random-chars>
-   ENABLE_EVAL_ACTORS=true
-   PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test
-   ```
-   (The verified local dev environment used Redis at `127.0.0.1:6379` and MongoDB replica set `rs0` at `127.0.0.1:27018` on Windows; any ports work as long as `.env` matches.)
-4. Install and run:
-   ```bash
-   npm install
-   npm start
-   ```
-
-> **Never commit `.env`.** `.gitignore` excludes `.env` and `.env.*` (except `.env.example`).
 
 ---
 
@@ -205,6 +198,10 @@ All variables are validated at startup by `server/src/config/env.js`. See `.env.
 | `npm start` | Start API + SSE + BullMQ workers |
 | `npm run dev` | Start with `node --watch` |
 | `npm run worker` | Worker-only process (`RUN_API=false`) |
+| `npm run local:up` | Start local Redis + MongoDB replica set without Docker (creates `.env` if missing) |
+| `npm run local:status` | Print Redis / MongoDB / API health; exits 1 when services are down |
+| `npm run local:down` | Stop only the services started by `npm run local:up` |
+| `npm run local:dev` | Run `local:up`, then start the server with `node --watch` |
 | `npm test` | Full Vitest suite (9 files / 81 tests, sequential isolated DBs) |
 | `npm run test:race` | Dispatch race suite only (`m4_dispatch_races`) |
 | `npm run lint` | ESLint over the repo |
@@ -422,7 +419,7 @@ Run a single suite: `npx vitest run m4_dispatch_races`.
 
 ## Deploying (Render) and Publishing (CP-12)
 
-> Local git commit is prepared (CP-11). Creating the GitHub repository and deploying to Render are intentionally left to you; nothing is pushed or deployed automatically.
+> Local git commit is prepared (CP-11). Creating the GitHub repository and deploying to Render are intentionally left to you; nothing is pushed or deployed automatically. Render runs Node directly, so Docker/Compose is not required for deployment either.
 
 ### 1. Publish to GitHub
 
@@ -494,6 +491,8 @@ Share the live base URL with the evaluator (CP-12 hand-off).
 |---|---|
 | Startup fails with transaction / replica set error | MongoDB must run as a replica set (`--replSet rs0` + `rs.initiate`), not standalone. |
 | Health `workers: false` or dispatch never runs | Ensure `RUN_WORKERS=true` in at least one process, and Redis is reachable. |
+| `npm run local:up` says `redis-server was not found` | Put a portable Redis build under `.local/tools/redis/`, install Memurai/Redis, or set `REDIS_SERVER_BIN`. |
+| `npm run local:up` says port is a standalone MongoDB | Stop the standalone service or set `MONGODB_URI` to a free port (e.g. `27018`) and rerun `npm run local:up`; transactions require `--replSet`. |
 | BullMQ warns about `maxRetriesPerRequest` | Code already sets `maxRetriesPerRequest: null` on the queue connection; don't replace it with the plain API Redis client. |
 | `TRANSACTION_ABORTED` / Redis `MISCONF` evictions | Set Redis `maxmemory-policy noeviction`. |
 | `/docs` redirects or UI is blank | This repo serves `/docs` directly with HTTP 200 and injects `<base href="/docs/">`; make sure you're on current code and hit `/docs/openapi.json` for the spec. |

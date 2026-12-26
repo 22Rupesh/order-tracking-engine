@@ -119,6 +119,8 @@ All variables are parsed/validated by `server/src/config/env.js` (Zod). `.env.ex
 
 `APP_NAME` is listed in `.env.example` for deployment metadata and is not parsed by the runtime.
 
+Local launcher-only variables (consumed by `scripts/local-services.js`, not by the server): `REDIS_SERVER_BIN` (override redis-server executable), `MONGOD_BIN` (override mongod executable), `TOMATO_LOCAL_DIR` (data/log/pid directory, default `.local`).
+
 ---
 
 ## 5. Error Contract
@@ -487,7 +489,7 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
 
 | CP | Scope | Primary verification |
 |---|---|---|
-| CP-0 | Infrastructure and health/docs bootstrap: Mongo replica set, Redis, Express app, `/healthz`, `/docs`, `/docs/openapi.json` | `redis-cli PING`, MongoDB `hello`/replica set check, live `GET /healthz` (200), `GET /docs` (200, no redirect), `GET /docs/openapi.json` (200) |
+| CP-0 | Infrastructure and health/docs bootstrap: Mongo replica set, Redis, Express app, `/healthz`, `/docs`, `/docs/openapi.json` | `npm run local:up` fresh-start test on isolated ports (starts Redis + MongoDB, initiates `rs0`, becomes PRIMARY), `npm run local:status`, `npm run local:down`, MongoDB `hello` replica set check, live `GET /healthz` (200), `GET /docs` (200, no redirect), `GET /docs/openapi.json` (200, all `$ref`s resolve). Docker Compose is optional; Docker-free path is first-class. |
 | CP-1 (M1) | Auth register/login + JWT, error envelope, validation, eval actors | `npx vitest run m1_auth_errors` (12/12) |
 | CP-2 (M2) | Idempotent order creation, totals/surge, order view, FSM | `npx vitest run m2_state_idempotency` (14/14) |
 | CP-3 (M3) | Location hot path, batched loc flusher + TTL, offline sweeper, schedulers | `npx vitest run m3_locations_offline` (5/5) |
@@ -504,6 +506,13 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
 ---
 
 ## 16. Deployment Notes (CP-12)
+
+### Local runtime without Docker
+- `npm run local:up` (`scripts/local-services.js`) is the primary local path when Docker Compose is unavailable. It locates native binaries (`mongod` on PATH or `C:\Program Files\MongoDB\Server\<version>\bin\mongod.exe`; `redis-server` on PATH, Memurai, `.local/tools/redis/`, or `REDIS_SERVER_BIN`), creates `.env` from `.env.example` with a random `JWT_SECRET` when missing, starts Redis with `--appendonly yes --maxmemory-policy noeviction`, starts `mongod --replSet rs0` using `.local/mongo`, and initializes/waits for PRIMARY via the Node driver (no `mongosh` required).
+- Data/logs/PIDs live under `.local/` (gitignored). `npm run local:down` stops only processes recorded in `.local/pids.json`.
+- `docker-compose.yml` remains an optional alternative for machines that do have Docker; Render deployment uses Node directly and does not need Docker.
+
+### GitHub and Render
 
 - GitHub: create a repository and push the local git repo. Never commit `.env`; `.gitignore` excludes `.env`, `.env.*` (except examples), node_modules, logs, coverage, dist.
 - Render (or any Node host):

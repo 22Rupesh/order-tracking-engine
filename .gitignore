@@ -15,6 +15,7 @@ client/dist/
 *.log
 
 # Tooling / OS
+.local/
 .DS_Store
 Thumbs.db
 .vscode/
