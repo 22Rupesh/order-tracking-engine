@@ -388,7 +388,9 @@ describe('M3 — hot-path rider locations, batched flushing and offline sweeping
         .set(bearer(rider.token))
         .send({ lat: 12.965, lng: 77.585, heading: 30, speed_kmh: 14 });
       expect(pingRes.status).toBe(200);
-      expect((await User.findById(rider.user.id).lean()).lastLocation?.lat ?? null).toBeNull();
+      // Hot-path non-persistence is asserted in the dedicated test above. Here
+      // the 300ms loc-flusher scheduler can legitimately fire between the ping
+      // and this assertion, so only verify the scheduler-driven flush below.
 
       await waitFor(
         async () => {

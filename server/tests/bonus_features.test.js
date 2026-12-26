@@ -595,43 +595,45 @@ describe('Bonus B3 â€” Redis sliding-window rate limits', () => {
   });
 
   it('enforces sliding-window limits on auth register and login buckets (separately per IP and bucket)', async () => {
-    const emails = [];
+    // Fill the register bucket with lightweight invalid-body attempts: the
+    // limiter runs before validation, so the window does not depend on bcrypt
+    // hashing speed under load. Every attempt still counts for this per-IP bucket.
     for (let i = 0; i < AUTH_LIMIT; i += 1) {
-      const email = `b3-auth-${i}-${randomUUID().slice(0, 8)}@example.test`;
-      emails.push(email);
       const res = await h.agent
         .post('/api/auth/register')
-        .send({ email, password: 'secret123', role: 'customer' });
-      expect(res.status).toBe(201);
+        .send({ email: `not-an-email-${i}`, password: 'secret123', role: 'customer' });
+      expect(res.status).toBe(400);
       expect(res.headers['ratelimit-limit']).toBe(String(AUTH_LIMIT));
-      createdAuthUser = { email, password: 'secret123' };
+      expect(res.headers['ratelimit-remaining']).toBe(String(AUTH_LIMIT - i - 1));
     }
-    expect(emails).toHaveLength(AUTH_LIMIT);
 
-    const blockedEmail = `b3-auth-blocked-${randomUUID().slice(0, 8)}@example.test`;
+    const allowedEmail = `b3-auth-allowed-${randomUUID().slice(0, 8)}@example.test`;
     const blockedReg = await h.agent
       .post('/api/auth/register')
-      .send({ email: blockedEmail, password: 'secret123', role: 'customer' });
+      .send({ email: allowedEmail, password: 'secret123', role: 'customer' });
     expectLimited(blockedReg, { limit: AUTH_LIMIT });
-    expect(await User.exists({ email: blockedEmail })).toBeFalsy();
+    expect(await User.exists({ email: allowedEmail })).toBeFalsy();
 
     // Once the window slides past the first requests, registration is allowed again.
     await sleep(WINDOW_MS + 150);
     const allowedReg = await h.agent
       .post('/api/auth/register')
-      .send({ email: blockedEmail, password: 'secret123', role: 'customer' });
+      .send({ email: allowedEmail, password: 'secret123', role: 'customer' });
     expect(allowedReg.status).toBe(201);
+    createdAuthUser = { email: allowedEmail, password: 'secret123' };
 
     // Login has its own bucket (and is limited before credential verification).
     const login = (email, password) => h.agent.post('/api/auth/login').send({ email, password });
     for (let i = 0; i < AUTH_LIMIT; i += 1) {
-      const res = await login(createdAuthUser.email, createdAuthUser.password);
-      expect(res.status).toBe(200);
+      // Unknown email => fast 401 without password hashing, still counted.
+      const res = await login(`unknown-${i}@example.test`, 'wrong-password');
+      expect(res.status).toBe(401);
       expect(res.headers['ratelimit-limit']).toBe(String(AUTH_LIMIT));
+      expect(res.headers['ratelimit-remaining']).toBe(String(AUTH_LIMIT - i - 1));
     }
     const blockedLogin = await login(createdAuthUser.email, createdAuthUser.password);
     expectLimited(blockedLogin, { limit: AUTH_LIMIT });
-    // Wrong credentials within the limit still return normal 401 (limit checked first).
+    // Wrong credentials within a fresh window still return normal 401 (limit checked first).
     await sleep(WINDOW_MS + 150);
     const wrongLogin = await login(createdAuthUser.email, 'wrong-password');
     expect(wrongLogin.status).toBe(401);

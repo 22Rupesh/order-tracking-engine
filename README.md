@@ -2,6 +2,8 @@
 
 Concurrency-safe food-delivery order dispatch and live-tracking backend built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 + Mongoose 8 (replica set transactions), Redis + BullMQ 5, Server-Sent Events, and Zod**. Predictable server-side totals include demand-based surge pricing, dispatch is fully asynchronous, and rider assignment is protected by ACID transactions and unique indexes so concurrent accepts can never double-assign a rider or breach capacity.
 
+A **bundled React website** (landing page + interactive live-order demo under `client/`) is served from the same server at `http://localhost:4000/`.
+
 See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, configuration reference and checkpoint plan.
 
 ---
@@ -22,6 +24,10 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 - **Bonus B3**: Redis Lua sliding-window rate limits with `RateLimit-*` headers, 429 `RATE_LIMITED` + `Retry-After`.
 - **Canonical error envelope**: every non-2xx JSON response is `{ "error": { "code", "message", "details", "request_id" } }` with matching `X-Request-Id`.
 - **Docs**: Swagger UI at `/docs` (HTTP 200 directly) and OpenAPI 3.1 JSON at `/docs/openapi.json`.
+- **Website**: React 19 + Vite 8 single-page app built to `client/dist` and served by Express at `/` (with SPA fallback for `/demo`). When no build exists, `/` falls back to a 302 redirect to `/docs` — never a 404.
+  - `/` — marketing landing page (hero, live `/healthz` pill, features, flow, architecture, CTA).
+  - `/demo` — interactive demo that calls the **real API**: customer register/login or quick demo account, one click seeds a demo kitchen (1 restaurant + 4 online eval riders), pick food from the default menu, place an order, pay through a server-signed HMAC webhook, then watch the kitchen + riders drive the order via an in-page autopilot over public endpoints while SSE streams live location/ETA/status into an animated map. Includes grounded AI support chat tied to the active order and locally remembered recent orders.
+  - `POST /api/web/demo/pay/:id` — website-only helper (gated by `ENABLE_EVAL_ACTORS=true`, customer/admin auth + ownership) that signs and processes a real `evt_demo_<orderId>` payment webhook server-side so the webhook secret never reaches the browser; repeat calls are idempotent. It is documented here and in `PRD.md` but intentionally not added to the OpenAPI path list (the evaluator contract expects the exact 13 paths).
 
 ---
 
@@ -37,7 +43,7 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 | Auth | jsonwebtoken (HS256), bcryptjs |
 | Docs | swagger-ui-express + hand-authored OpenAPI 3.1 |
 | Tests/tooling | Vitest 3, Supertest, ESLint 9 |
-| Optional client | React + Vite scripts reserved for `client/` (optional, not required for the backend) |
+| Website | React 19 + React Router 7 + Vite 8 (`client/`), served by Express from `client/dist` |
 
 ---
 
@@ -57,9 +63,20 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 ├── scripts/
 │   ├── local-services.js      # Docker-free local Redis + MongoDB replica-set launcher
 │   └── simulator.js           # Real-HTTP load simulator (100 riders / 300 orders)
+├── client/                    # React 19 + Vite 8 website (built to client/dist, served at /)
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.js         # dev proxy for /api, /healthz, /docs -> :4000
+│   ├── public/favicon.svg
+│   └── src/
+│       ├── main.jsx / App.jsx / styles.css
+│       ├── pages/             # Home.jsx (landing), Demo.jsx (interactive live demo)
+│       ├── components/        # Header, Footer, HealthPill, TomatoLogo, MapView,
+│       │                      # LiveOrderPanel, SupportCard
+│       └── lib/               # api.js (fetch + error envelope + menu), useAutopilot.js
 └── server/
     ├── src/
-    │   ├── app.js             # Express app wiring (raw webhook before JSON parser)
+    │   ├── app.js             # Express app wiring (raw webhook before JSON parser; SPA at /)
     │   ├── server.js          # Entrypoint (API + SSE + workers)
     │   ├── worker.js          # Worker-only entrypoint (RUN_API=false)
     │   ├── runtime.js         # Mongo/Redis/BullMQ boot + graceful shutdown
@@ -73,7 +90,8 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
     │   ├── models/            # User, Restaurant, Order, Offer, DispatchAssignment,
     │   │                      # IdempotencyKey, ProcessedWebhookEvent, OrderEvent,
     │   │                      # RiderLocationLog
-    │   ├── routes/            # auth, eval, orders, riders, tracking, payments, support
+    │   ├── routes/            # auth, eval, orders, riders, tracking, payments, support,
+    │   │                      # webDemo (website demo payment helper)
     │   ├── services/          # orderService, dispatchService, locationService,
     │   │                      # trackingService, etaService, orderView, evalService,
     │   │                      # paymentService, supportService
@@ -88,6 +106,7 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
         ├── m6_payment_webhook.test.js
         ├── m7_ai_support.test.js
         ├── bonus_features.test.js
+        ├── web_demo.test.js
         └── eval_contract.test.js
 ```
 
@@ -107,14 +126,18 @@ npm run local:up
 # -> creates .env from .env.example with a random JWT_SECRET if .env does not exist
 # -> stores data/logs under .local/ (gitignored) and initiates replica set rs0 via the Node driver
 
-# 3. Start the API + workers
+# 3. Build the website (React SPA -> client/dist; installs client deps on first run)
+npm run build
+
+# 4. Start the API + SSE + workers + website
 npm start
-# or: npm run local:dev   (runs local:up, then node --watch server/src/server.js)
+# or: npm run build && npm run local:dev   (runs local:up, then node --watch server/src/server.js)
 ```
 
 Check the stack:
 
 ```bash
+# Windows: use curl.exe (PowerShell's curl alias lacks -I)
 npm run local:status    # Redis, MongoDB replica-set primary, and GET /healthz
 
 curl http://localhost:4000/healthz
@@ -124,7 +147,9 @@ curl -I http://localhost:4000/docs              # HTTP/1.1 200 OK (no redirect)
 curl http://localhost:4000/docs/openapi.json    # OpenAPI 3.1 JSON
 ```
 
-Open Swagger UI at <http://localhost:4000/docs>.
+- **Website**: open <http://localhost:4000/> (landing page) and <http://localhost:4000/demo> (interactive live order demo). Root `/` serves `client/dist/index.html` when built; if `client/dist` is missing, `/` falls back to a 302 redirect to `/docs`.
+- **Swagger UI**: open <http://localhost:4000/docs>.
+- **Interactive demo requires `ENABLE_EVAL_ACTORS=true`** in `.env` (the `local:up` command creates `.env` from `.env.example`; set `ENABLE_EVAL_ACTORS=true` there if it is `false`).
 
 `npm run local:up` only starts services that are not already reachable. `npm run local:down` stops only processes it started itself (tracked in `.local/pids.json`); externally started Redis/MongoDB is left untouched.
 
@@ -168,6 +193,50 @@ npm run worker        # sets RUN_API=false and starts workers + schedulers
 
 ---
 
+## Website & Interactive Demo
+
+The bundled client (`client/`) is a React 19 + Vite 8 single-page app with two pages. It has no external CSS framework, fonts, map tiles or runtime network dependencies — everything is bundled locally, so it also works behind restrictive networks.
+
+| Route | What it is |
+|---|---|
+| `/` | **Landing page** — Tomato-brand hero with an animated order card, live `/healthz` status pill, feature cards (atomic dispatch, SSE, batching/surge, signed webhooks, grounded support, workers), 4-step flow, architecture diagram and CTA. |
+| `/demo` | **Interactive live demo** — drives a real order end-to-end through the public API. |
+| `/docs` | Swagger UI (unchanged). `/docs/openapi.json` is the OpenAPI 3.1 spec. |
+| `/healthz` | Health JSON (unchanged). |
+
+### Build & dev workflow
+
+```bash
+npm run build          # installs client deps if needed + builds client/dist
+npm start              # Express serves client/dist at / and /demo (SPA fallback)
+```
+
+- `GET /` returns `200 text/html` (the SPA) when `client/dist/index.html` exists, else `302 /docs`.
+- Unknown non-API GET paths (including `/demo`) return the SPA. `/api/*`, `/docs*`, `/healthz` and missing files keep their normal JSON 404 / handlers.
+- `client/dist/` and `client/node_modules/` are gitignored; run `npm run build` after cloning or let the Render build command do it.
+- **Hot-reload dev**: run `npm start` (API on `:4000`), then in another terminal `npm run client:dev` (Vite on `http://localhost:5173`). Vite proxies `/api`, `/healthz`, `/docs`, `/openapi.json` to `http://127.0.0.1:4000`.
+- `npm run client:install` installs only the client dependencies; `npm run client:build` runs only `vite build`.
+
+### How the demo works (all real API calls from the browser)
+
+1. **Sign in (Step 1)** — `POST /api/auth/register` (customer) or `POST /api/auth/login`, or **Quick demo account** which registers a random `demo_*@tomato.test` customer. Session is kept in `localStorage` under `tomato.session.v1`.
+2. **Start the demo kitchen (Step 2)** — `POST /api/eval/actors` with `{riders: 4, restaurants: 1, customers: 0, near, rider_capacity: 4}`. The returned restaurant id/token and 4 rider ids/tokens are stored under `tomato.kitchen.v1`. Requires `ENABLE_EVAL_ACTORS=true`; otherwise the endpoint (and the demo pay helper) return the canonical 404 envelope.
+3. **Pick food + place order (Step 3)** — menu mirrors the backend's `DEFAULT_MENU` (Margherita Pizza ₹299, Garlic Bread ₹149, Tomato Pasta ₹249, Coke ₹60). `POST /api/orders` with a fresh `Idempotency-Key` (UUID) and a drop-off ~1.6 km from the kitchen; totals/surge/fee are computed by the server.
+4. **Pay (Step 4)** — `POST /api/web/demo/pay/:id` (customer owner or admin). The server builds a deterministic `evt_demo_<orderId>` `payment.succeeded` payload, signs it with `PAYMENT_WEBHOOK_SECRET` using HMAC-SHA256 and feeds it through the real `processPaymentWebhook` pipeline — so payment + `PLACED → ACCEPTED` commit atomically, and repeat clicks return `duplicate: true` without state changes.
+5. **Autopilot (kitchen + riders)** — while the page is open (toggleable on the live panel), a browser loop uses the eval actors' tokens against the public API:
+   - `ACCEPTED` → after ~2 s the restaurant marks the order `READY` via `POST /api/orders/:id/status` (enqueues the BullMQ dispatch job).
+   - `READY` → riders poll `GET /api/riders/:id/offers`; the first to see the order accepts via `POST /api/riders/:id/offers/:offerId/accept`.
+   - The assigned rider streams `POST /api/riders/:id/location` pings toward the drop-off, marks `PICKED_UP` (~25% of the way) and `DELIVERED` on arrival.
+   - Idle demo riders send a location heartbeat every 12 s so the offline sweeper (`RIDER_OFFLINE_SECONDS=60`) keeps them dispatchable.
+   - The live panel shows a stepper, totals, live ETA, an SVG map with kitchen/drop-off/rider markers, the audit timeline and the raw SSE wire log.
+6. **SSE tracking** — `new EventSource('/api/orders/:id/track?token=<customer JWT>')` receives `snapshot`, `status`, `location`, `eta`, `assignment` and offer/dispatch lifecycle events, with 1.8 s REST polling as a safety net.
+7. **Grounded AI support** — `POST /api/support/ask` for the active order (quick chips: where is my order, why delayed, when will it arrive). Answers display the detected `delay_reason`, `eta_seconds`, `status`, `grounded` flag and the `tool_calls_used` from the deterministic tools.
+8. **Recent orders** — last 10 orders placed in this browser are remembered under `tomato.orders.v1` (the API has no list-orders endpoint); reset demo data clears kitchen/order/support state.
+
+**Security notes:** the webhook secret and eval actor tokens are never exposed through public unauthenticated endpoints beyond the existing eval seam. The demo pay helper is disabled unless `ENABLE_EVAL_ACTORS=true` (set it `false` in production unless you intentionally want the public eval/demo surface). All rate limits remain active (auth 20/min/IP, orders 60/min, locations 300/min, support 10/min) — the demo is deliberately light so normal use stays far below them.
+
+---
+
 ## Environment Variables
 
 All variables are validated at startup by `server/src/config/env.js`. See `.env.example` and the table in `PRD.md` section 4. The most important ones:
@@ -202,11 +271,13 @@ All variables are validated at startup by `server/src/config/env.js`. See `.env.
 | `npm run local:status` | Print Redis / MongoDB / API health; exits 1 when services are down |
 | `npm run local:down` | Stop only the services started by `npm run local:up` |
 | `npm run local:dev` | Run `local:up`, then start the server with `node --watch` |
-| `npm test` | Full Vitest suite (9 files / 81 tests, sequential isolated DBs) |
+| `npm test` | Full Vitest suite (10 files / 85 tests, sequential isolated DBs) |
 | `npm run test:race` | Dispatch race suite only (`m4_dispatch_races`) |
 | `npm run lint` | ESLint over the repo |
 | `npm run simulate -- [flags]` | Run the real-HTTP load simulator |
-| `npm run client:install` / `client:build` | Optional React/Vite client under `client/` |
+| `npm run build` | Install client deps if needed + build the website into `client/dist` |
+| `npm run client:dev` | Vite dev server for the website on `:5173` (proxies API to `:4000`) |
+| `npm run client:install` / `client:build` | Install / build only the React client under `client/` |
 
 ---
 
@@ -217,6 +288,8 @@ Base URL: `http://localhost:4000`. Full schemas and examples are served at `/doc
 | Method & Path | Auth | Summary |
 |---|---|---|
 | `GET /healthz` | public | `{status,mongo,redis,workers}` |
+| `GET /` | public | Built website (`client/dist/index.html`) when present, else `302 /docs` |
+| `GET /demo` | public | Website SPA route: interactive live demo |
 | `GET /docs`, `GET /docs/openapi.json` | public | Swagger UI (200) and OpenAPI 3.1 JSON |
 | `POST /api/auth/register` | public, rate-limited | Create user; returns `{user:{id,role,email}, token}` |
 | `POST /api/auth/login` | public, rate-limited | Returns `{user, token}` |
@@ -229,6 +302,7 @@ Base URL: `http://localhost:4000`. Full schemas and examples are served at `/doc
 | `GET /api/riders/:id/offers` | matching rider/admin | PENDING, unexpired offers `{offers:[...]}` |
 | `POST /api/riders/:id/offers/:offerId/accept` | matching rider/admin | Atomic accept; 409 on capacity/taken/offline; 410 `OFFER_EXPIRED` |
 | `POST /api/payments/webhook` | public + `X-Signature` | HMAC-verified, idempotent payment success -> PAID + ACCEPTED |
+| `POST /api/web/demo/pay/:id` | owner customer/admin; only if `ENABLE_EVAL_ACTORS=true` | Website demo helper: signs + runs a real `evt_demo_<orderId>` payment webhook server-side (idempotent). Not part of the 13 evaluator OpenAPI paths. |
 | `POST /api/support/ask` | owning customer/admin | Grounded answer with exactly 7 keys |
 
 ### Order state machine
@@ -394,7 +468,7 @@ Exit code is `0` only when `ok` is `true` (all orders delivered, zero double ass
 
 ```bash
 npm run lint        # ESLint, exit 0 expected
-npm test            # full Vitest suite: 9 files, 81 tests
+npm test            # full Vitest suite: 10 files, 85 tests
 ```
 
 The suite runs sequentially (`fileParallelism: false`, `singleFork: true`) and each test file boots an isolated app runtime/database/queue prefix via `startTestApp`. It expects local MongoDB (replica set) and Redis to be reachable at the URLs configured via `.env` / environment.
@@ -411,7 +485,8 @@ Coverage map:
 | `m6_payment_webhook` | 9 | Raw-body HMAC, bad/expired signature, amount mismatch, idempotent replay, PAID + ACCEPTED + dispatch |
 | `m7_ai_support` | 8 | Seven delay reasons, deterministic tools, 7-key response, ownership, LLM tool-calling path, grounding guardrail, fallback |
 | `bonus_features` | 7 | B1 batching thresholds, B2 surge + widened radius, B3 sliding windows/headers/429/Retry-After |
-| `eval_contract` | 11 | Black-box CP-0/CP-9 acceptance contract (health/docs/OpenAPI `$ref` resolution, exact actor shapes, status codes, SSE, cancellation matrix, eval disabled 404) |
+| `web_demo` | 4 | Website demo payment helper: auth/ownership, server-signed webhook → PAID + ACCEPTED, idempotent duplicate, cancelled/unknown orders, disabled 404 gate |
+| `eval_contract` | 11 | Black-box CP-0/CP-9 acceptance contract (health/docs/OpenAPI `$ref` resolution, website root 200 + `/demo` SPA fallback when built, exact actor shapes, status codes, SSE, cancellation matrix, eval disabled 404) |
 
 Run a single suite: `npx vitest run m4_dispatch_races`.
 
@@ -450,7 +525,8 @@ git ls-files | Select-String -Pattern '^\.env$'   # must print nothing
 ### 3. Create the Render Web Service
 
 - New > Web Service, connect the GitHub repo (or use a `render.yaml` Blueprint).
-- Runtime: Node. Build command: `npm ci`. Start command: `npm start`. Health check path: `/healthz`.
+- Runtime: Node. Build command: `npm ci && npm run build`. Start command: `npm start`. Health check path: `/healthz`.
+- Render installs root + `client/` dependencies and builds the React SPA into `client/dist`, which Express serves at `/` and `/demo` (the site and the API share one service and origin — no CORS setup needed).
 - Environment variables:
 
 | Key | Value |
@@ -460,7 +536,7 @@ git ls-files | Select-String -Pattern '^\.env$'   # must print nothing
 | `REDIS_URL` | managed Redis URL |
 | `JWT_SECRET` | 32+ random characters |
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (or your secret) |
-| `ENABLE_EVAL_ACTORS` | `true` (only if the evaluation harness calls `/api/eval/actors`; otherwise `false`) |
+| `ENABLE_EVAL_ACTORS` | `true` to enable the bundled website demo + eval harness (`/api/eval/actors`, `/api/web/demo/pay/:id`); `false` disables both (and the website demo will show a notice) |
 | `RUN_API` | `true` |
 | `RUN_WORKERS` | `true` |
 | `QUEUE_PREFIX` | `tomato` |
@@ -471,7 +547,8 @@ git ls-files | Select-String -Pattern '^\.env$'   # must print nothing
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-curl -I https://<your-service>.onrender.com/docs
+curl -I https://<your-service>.onrender.com/               # 200 text/html (website)
+curl -I https://<your-service>.onrender.com/docs           # 200 Swagger UI
 curl https://<your-service>.onrender.com/docs/openapi.json
 ```
 
@@ -496,6 +573,8 @@ Share the live base URL with the evaluator (CP-12 hand-off).
 | BullMQ warns about `maxRetriesPerRequest` | Code already sets `maxRetriesPerRequest: null` on the queue connection; don't replace it with the plain API Redis client. |
 | `TRANSACTION_ABORTED` / Redis `MISCONF` evictions | Set Redis `maxmemory-policy noeviction`. |
 | `/docs` redirects or UI is blank | This repo serves `/docs` directly with HTTP 200 and injects `<base href="/docs/">`; make sure you're on current code and hit `/docs/openapi.json` for the spec. |
+| `/` shows Swagger (302 to `/docs`) instead of the website | `client/dist` has not been built. Run `npm run build` (or `npm run client:install && npm run client:build`) and restart the server; the build output is gitignored. |
+| `/demo` says the demo kitchen is disabled (404 `NOT_FOUND`) | Set `ENABLE_EVAL_ACTORS=true` in `.env` and restart the server; `/api/eval/actors` and `/api/web/demo/pay/:id` are intentionally gated. |
 | `POST /api/eval/actors` returns 404 `NOT_FOUND` | Set `ENABLE_EVAL_ACTORS=true` on the server and restart. |
 | Webhook returns 401 `INVALID_SIGNATURE` | Sign `${t}.${rawBody}` exactly as sent (no re-serialization) with `PAYMENT_WEBHOOK_SECRET`. |
 | Simulator leaves unfinished orders | Increase `--drain-timeout-seconds` (offer timeouts can take up to 30 s) and ensure enough riders/capacity for the order rate. |

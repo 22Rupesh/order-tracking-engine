@@ -1,6 +1,9 @@
 import express from 'express';
 import cors from 'cors';
 import swaggerUi from 'swagger-ui-express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openapiSpec } from './docs/openapi.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -12,6 +15,7 @@ import { createRidersRouter } from './routes/riders.routes.js';
 import { createPaymentsRouter } from './routes/payments.routes.js';
 import { createSupportRouter } from './routes/support.routes.js';
 import { createTrackingRouter } from './routes/tracking.routes.js';
+import { createWebDemoRouter } from './routes/webDemo.routes.js';
 
 /**
  * Builds the Express 5 application for a runtime context.
@@ -59,11 +63,6 @@ export function buildApp(ctx) {
   app.get('/docs/', docsHtml);
   app.use('/docs', swaggerUi.serve, swaggerSetup);
 
-  // Friendly root URL: send browsers/curl to the interactive API docs.
-  app.get('/', (req, res) => {
-    res.redirect(302, '/docs');
-  });
-
   app.use(express.json({ limit: '1mb' }));
 
   // ---------------------------------------------------------------------------
@@ -97,6 +96,43 @@ export function buildApp(ctx) {
   app.use('/api/orders', createOrdersRouter(ctx));
   app.use('/api/riders', createRidersRouter(ctx));
   app.use('/api/support', createSupportRouter(ctx));
+  app.use('/api/web/demo', createWebDemoRouter(ctx));
+
+  // ---------------------------------------------------------------------------
+  // Website: pre-built React SPA in client/dist (npm run build). When the
+  // frontend has not been built, `/` falls back to the interactive API docs.
+  // ---------------------------------------------------------------------------
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const clientDist = path.resolve(here, '../../client/dist');
+  const clientIndex = path.join(clientDist, 'index.html');
+  const hasWebsite = fs.existsSync(clientIndex);
+  if (hasWebsite) {
+    app.use(express.static(clientDist, { index: false, maxAge: '1h' }));
+  }
+  app.get('/', (req, res) => {
+    if (hasWebsite) {
+      res.sendFile(clientIndex);
+      return;
+    }
+    res.redirect(302, '/docs');
+  });
+  // SPA history fallback for client-side routes (e.g. /demo). API, docs, health
+  // and asset requests are excluded so they keep their normal handlers/404s.
+  app.use((req, res, next) => {
+    if (!hasWebsite || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      next();
+      return;
+    }
+    if (/^\/(?:api|docs|healthz|openapi\.json)(?:\/|$)/.test(req.path)) {
+      next();
+      return;
+    }
+    if (path.extname(req.path)) {
+      next();
+      return;
+    }
+    res.sendFile(clientIndex);
+  });
 
   app.use(notFoundHandler);
   app.use(errorHandler);

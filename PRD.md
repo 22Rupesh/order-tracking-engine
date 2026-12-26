@@ -1,14 +1,14 @@
 # Tomato Live - Product Requirements Document (PRD)
 
-Version: 1.0
-Status: Implemented and locally verified (CP-0 through CP-11)
-Runtime: Node.js >= 20 (verified on Node 22.19), Express 5 (ESM), MongoDB 8.0 replica set + Mongoose 8, Redis 7.4+/Valkey (verified on Redis 8.12) + ioredis + BullMQ 5, Zod, Swagger UI / OpenAPI 3.1.
+Version: 1.1
+Status: Implemented and locally verified (CP-0 through CP-11) + bundled React website (`client/`) served at `/`
+Runtime: Node.js >= 20 (verified on Node 22.19), Express 5 (ESM), MongoDB 8.0 replica set + Mongoose 8, Redis 7.4+/Valkey (verified on Redis 8.12) + ioredis + BullMQ 5, Zod, Swagger UI / OpenAPI 3.1, React 19 + Vite 8 website.
 
 ---
 
 ## 1. Overview
 
-Tomato Live is a concurrency-safe food-delivery order dispatch and live-tracking backend. It exposes a REST API for customers, restaurants, riders and admins, an SSE gateway for live order tracking, a signed payment webhook, a grounded AI support endpoint, and bonus capabilities: route batching (B1), demand/supply surge pricing (B2) and Redis sliding-window rate limits (B3).
+Tomato Live is a concurrency-safe food-delivery order dispatch and live-tracking backend. It exposes a REST API for customers, restaurants, riders and admins, an SSE gateway for live order tracking, a signed payment webhook, a grounded AI support endpoint, and bonus capabilities: route batching (B1), demand/supply surge pricing (B2) and Redis sliding-window rate limits (B3). A bundled React website (landing page + interactive live-order demo in `client/`) is served by the same service at `/`.
 
 The service is deployable as a single process (`server/src/server.js`) that runs:
 
@@ -37,14 +37,14 @@ A dedicated worker-only entrypoint (`server/src/worker.js`, equivalent to `RUN_A
 ### Non-Goals
 - A full payments provider integration or refunds (only the signed webhook contract).
 - Multi-region/cross-tenant sharding.
-- A required frontend (a React/Vite client under `client/` is optional and not required for the backend).
+- A required frontend for the evaluation contract. A React/Vite website (`client/`) is bundled and served at `/` for humans, but all evaluator checkpoints remain API-only; the interactive `/demo` page is a thin client of the public API plus one eval-gated demo-payment helper.
 
 ---
 
 ## 3. Architecture
 
 ```
-Client / Simulator / Eval Harness
+Browser Website (React 19 + Vite, client/dist) / Simulator / Eval Harness
         |  HTTP + SSE
         v
 Express 5 API (server/src/app.js)
@@ -53,7 +53,8 @@ Express 5 API (server/src/app.js)
   |- /docs + /docs/openapi.json (OpenAPI 3.1)
   |- /healthz
   |- /api/auth  /api/eval  /api/orders  /api/orders/:id/track
-  |- /api/riders  /api/support
+  |- /api/riders  /api/support  /api/web/demo (website helper, eval-gated)
+  |- / + /demo -> static client/dist SPA (fallback 302 /docs when not built)
         |
         +--> MongoDB 8 replica set (transactions, unique indexes, TTL)
         +--> Redis (GEO, hashes, sorted sets, sets, pub/sub, rate limits, surge)
@@ -166,6 +167,9 @@ Base URL local: `http://localhost:4000`. All JSON except the payment webhook req
 - `GET /docs` -> 200 HTML Swagger UI directly (no 301 redirect); includes `<base href="/docs/">` so assets resolve.
 - `GET /docs/openapi.json` -> 200 JSON OpenAPI 3.1.0 with resolvable local component `$ref`s.
 - `GET /openapi.json` -> 302 to `/docs/openapi.json`.
+- `GET /` -> 200 HTML website (`client/dist/index.html`) when the client has been built; otherwise 302 to `/docs`. Never a 404 JSON error.
+- `GET /demo` (and other extension-less non-API GET paths) -> 200 HTML SPA shell when built; `/api/*`, `/docs*`, `/healthz` and missing static files keep their normal JSON 404/handlers.
+- The website build is an optional artifact (`client/dist` is gitignored). The 13 OpenAPI paths below remain the complete evaluator contract; the website-only helper in section 6.9 is intentionally not added to `/docs/openapi.json`.
 
 ### 6.2 Auth
 
@@ -286,6 +290,18 @@ Base URL local: `http://localhost:4000`. All JSON except the payment webhook req
   - Delay reasons (7): `ON_TIME`, `PAYMENT_PENDING`, `RESTAURANT_PREP_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_OFFLINE`, `TRAFFIC_OR_DISTANCE`, `CANCELLED`.
   - Optional LLM layer: when `LLM_API_KEY` is set, an OpenAI-compatible tool-calling loop (max 4 rounds, timeout `LLM_TIMEOUT_MS`) answers using those tools. A post-validation grounding guardrail requires any known status enum mentioned in the answer to equal the live DB status; upstream failure/timeout/ungrounded output falls back to the deterministic answer. With `LLM_API_KEY` empty the deterministic answer is always returned.
   - Ownership: other customers and non-customer/non-admin roles -> 403 `FORBIDDEN`.
+
+### 6.9 Website Demo Helper (bundled React client)
+
+The bundled website (`client/`, built into `client/dist`) is a landing page at `/` and an interactive demo at `/demo`. Every demo action except payment calls the public endpoints above with tokens from `/api/auth/*` or `/api/eval/actors`. To let the browser simulate a successful payment without exposing `PAYMENT_WEBHOOK_SECRET`, Express adds one website-only helper:
+
+- `POST /api/web/demo/pay/:id` (authenticated order owner customer or admin; disabled with 404 `NOT_FOUND` unless `ENABLE_EVAL_ACTORS=true`):
+  - Builds the deterministic payload `{ id: "evt_demo_<orderId>", type: "payment.succeeded", data: { order_id, amount: order.total } }`, signs the raw bytes with HMAC-SHA256 (`t=<now>,v1=<hex>` over `${t}.${rawBody}`) using the server's `PAYMENT_WEBHOOK_SECRET`, and runs the real `processPaymentWebhook` (signature check, idempotency record, amount check, atomic `PAID` + `PLACED -> ACCEPTED` transaction, dispatch enqueue, SSE events).
+  - Response 200: `{ received, duplicate, event_id?, order_id, status, payment_status, demo: true }` (mirrors `/api/payments/webhook`; `duplicate: true` when the order is already `PAID` or the event was processed before, with no further state change).
+  - Errors use the canonical envelope: 400 `VALIDATION_ERROR`, 401 `UNAUTHORIZED`, 403 `FORBIDDEN`, 404 `ORDER_NOT_FOUND` / `NOT_FOUND` (disabled), 409 `ORDER_NOT_PAYABLE` for an unpaid `CANCELLED`/`DELIVERED` order. Any order already `PAID` returns the 200 duplicate response first (no state change), even after delivery.
+  - Intentionally excluded from `/docs/openapi.json` so the evaluator's exact 13-path OpenAPI assertion stays unchanged.
+- Client autopilot: using the eval restaurant/rider tokens it marks `READY`, polls rider offers, accepts, streams location pings, marks `PICKED_UP` and `DELIVERED`, and heartbeats idle riders every 12 s. The page tracks the order via `GET /api/orders/:id/track?token=<customer JWT>` (SSE) plus 1.8 s polling.
+- The `/demo` page is fully functional only when the server has `ENABLE_EVAL_ACTORS=true`; the landing page and docs work regardless.
 
 ---
 
@@ -480,8 +496,9 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
   - `m6_payment_webhook.test.js` - raw-body HMAC, tolerance, mismatch, idempotency, PAID transition
   - `m7_ai_support.test.js` - deterministic tools/delay reasons, 7-key response, LLM path/fallback/guardrail
   - `bonus_features.test.js` - B1 batch thresholds, B2 surge + widened radius, B3 sliding-window limits
-  - `eval_contract.test.js` - black-box acceptance contract CP-0/CP-9 (health/docs/OpenAPI refs, eval actor shapes, idempotency, envelopes, webhook, support, async dispatch, accept atomicity, SSE, delivery capacity release, cancellation matrix, eval-disabled 404)
-- Final full run: 9 files, 81 tests passed, 0 failed; ESLint clean (exit 0).
+  - `web_demo.test.js` - website demo payment helper (`POST /api/web/demo/pay/:id`): auth/ownership, server-signed webhook -> `PAID` + `ACCEPTED`, idempotent duplicate, cancelled/unknown order errors, disabled 404 gate
+  - `eval_contract.test.js` - black-box acceptance contract CP-0/CP-9 (health/docs/OpenAPI refs, website root 200 + `/demo` SPA fallback when `client/dist` exists else 302 `/docs`, eval actor shapes, idempotency, envelopes, webhook, support, async dispatch, accept atomicity, SSE, delivery capacity release, cancellation matrix, eval-disabled 404)
+- Final full run (after website): 10 files, 85 tests passed, 0 failed; ESLint clean (exit 0). The website SPA itself is built with `npm run build` (Vite) and served from `client/dist` (gitignored).
 
 ---
 
@@ -501,6 +518,7 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
 | CP-9 | Black-box eval contract regression suite | `npx vitest run eval_contract` (11/11) |
 | CP-10 | Load simulator under real HTTP: 100 riders / 300 orders / 120s, bounded failures | `npm run simulate -- --riders 100 --orders 300 --duration 120` -> exit 0, zero double assignments/capacity breaches/errors |
 | CP-11 | Docs (`PRD.md`, `README.md`), lint, full regression, local git repository/commit excluding `.env` | `npm run lint`, `npx vitest run` (81/81), `git status` clean, `git log` |
+| Website addendum (post CP-11) | React 19 + Vite 8 website under `client/` (landing page `/` + interactive `/demo`), served by Express with SPA fallback; eval-gated `POST /api/web/demo/pay/:id` helper; no change to the 13 evaluator OpenAPI paths | `npm run build` (exit 0), `npm run lint` (exit 0), `npx vitest run` (10 files / 85 tests incl. `web_demo` 4/4 and `eval_contract` 11/11), live smoke of `/`, `/demo`, `/docs`, `/healthz` and full API demo flow |
 | CP-12 | Publish repo and deploy live (GitHub + Render), hand live URL to evaluator | Blocked on user: requires `gh auth login` / GitHub repo creation, Render account/Mongo/Redis credentials; commands are printed in README |
 
 ---
@@ -516,10 +534,10 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
 
 - GitHub: create a repository and push the local git repo. Never commit `.env`; `.gitignore` excludes `.env`, `.env.*` (except examples), node_modules, logs, coverage, dist.
 - Render (or any Node host):
-  - Single Node Web Service; build `npm ci`, start `npm start`, health check path `/healthz`.
+  - Single Node Web Service; build `npm ci && npm run build` (builds the website into `client/dist`), start `npm start`, health check path `/healthz`.
   - Set `NODE_ENV=production`, a strong `JWT_SECRET` (32+ chars), and `PAYMENT_WEBHOOK_SECRET`.
   - Provide a MongoDB replica-set URI (e.g. MongoDB Atlas) and a Redis URL with `maxmemory-policy noeviction` (Render Key Value / Upstash).
-  - Set `ENABLE_EVAL_ACTORS=true` only if the evaluation harness needs the actors hook; otherwise keep `false`.
+  - Set `ENABLE_EVAL_ACTORS=true` if the evaluation harness needs the actors hook or you want the interactive `/demo` page to work; otherwise keep `false` (the demo page will show a notice; landing page, docs and API are unaffected).
   - Optional `LLM_API_KEY` (OpenAI-compatible/Groq) enables the LLM support layer; leave empty for deterministic fallback.
   - Set `RUN_API=true`, `RUN_WORKERS=true` (or run a separate worker service with `RUN_API=false`).
   - Use `QUEUE_PREFIX` to isolate environments sharing Redis.
@@ -544,4 +562,5 @@ Prerequisites: server running on `--url` with `ENABLE_EVAL_ACTORS=true` and the 
 | B2 surge + widened radius | `locationService.js`, `orderService.js`, `dispatchService.js` | bonus_features |
 | B3 sliding-window limits | `middleware/rateLimit.js` | bonus_features |
 | Simulator | `scripts/simulator.js` | CP-10 run log |
+| Website (landing + `/demo`) | `client/src/**`, static serving in `server/src/app.js`, `server/src/routes/webDemo.routes.js` | `npm run build`, live smoke, `eval_contract` root test, `web_demo` |
 | Docs/OpenAPI | `app.js`, `docs/openapi.js` | health/docs checks, eval_contract |

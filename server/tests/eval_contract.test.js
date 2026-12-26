@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
@@ -235,10 +236,25 @@ describe('Evaluation contract (black-box acceptance)', () => {
     expect(docs.headers['content-type']).toMatch(/text\/html/);
     expect(docs.text.toLowerCase()).toContain('swagger');
 
-    // Root URL is a convenience redirect to the docs UI (never a 404 JSON error).
+    // Root URL serves the built website (client/dist) when present, otherwise
+    // redirects to the docs UI — never a 404 JSON error.
     const root = await h.agent.get('/');
-    expect(root.status).toBe(302);
-    expect(root.headers.location).toBe('/docs');
+    const spaBuilt = fs.existsSync(new URL('../../client/dist/index.html', import.meta.url));
+    if (spaBuilt) {
+      expect(root.status).toBe(200);
+      expect(root.headers['content-type']).toMatch(/text\/html/);
+      expect(root.text).toContain('<div id="root">');
+      const spaRoute = await h.agent.get('/demo');
+      expect(spaRoute.status).toBe(200);
+      expect(spaRoute.headers['content-type']).toMatch(/text\/html/);
+      // Unknown API routes still return the canonical JSON 404 envelope.
+      const unknownApi = await h.agent.get('/api/definitely-not-a-route');
+      expect(unknownApi.status).toBe(404);
+      expect(unknownApi.body.error.code).toBe('NOT_FOUND');
+    } else {
+      expect(root.status).toBe(302);
+      expect(root.headers.location).toBe('/docs');
+    }
 
     const specRes = await h.agent.get('/docs/openapi.json');
     expect(specRes.status).toBe(200);
