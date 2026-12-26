@@ -135,7 +135,7 @@ flowchart LR
 | Docs | swagger-ui-express + hand-authored OpenAPI 3.1 |
 | AI support | Deterministic tool layer + optional OpenAI-compatible LLM (Groq `openai/gpt-oss-20b` default) |
 | Tests/tooling | Vitest 3, Supertest 7, ESLint 9 |
-| Deployment | **Vercel** (static ReactJS SPA) + **Render** Web Service & Key Value Redis (`render.yaml` Blueprint) + **MongoDB Atlas** M0 replica set — see [Deploying (Vercel + Render)](#deploying-vercel--render) |
+| Deployment | **Vercel** (static ReactJS SPA) + **Render** Web Service (Express API + SSE + workers) via the `render.yaml` Blueprint + Redis (`REDIS_URL` pointing to Render Key Value or any Redis-compatible URL) + **MongoDB Atlas** M0 replica set — see [Deploying (Vercel + Render)](#deploying-vercel--render) |
 | License | MIT ([`LICENSE`](./LICENSE)) |
 
 > **ReactJS vs JavaScript on GitHub:** GitHub's language bar uses Linguist, which classifies `.js` / `.jsx` files as JavaScript — React is a UI library, not a separate Linguist language. The frontend here is **ReactJS 19** (JSX in `client/src/`, see `client/package.json`), and the badges at the top plus the table below list ReactJS and every other tool used.
@@ -169,7 +169,7 @@ flowchart LR
 | **ESLint** (`@eslint/js`, `globals`) | `^9.18.0`, `^15.14.0` | Static analysis (`npm run lint`, flat config) |
 | **Docker Compose** (optional) | `mongo:8.0`, `redis:7.4-alpine` | Optional infrastructure alternative; not required thanks to `npm run local:up` |
 | **OpenAI-compatible LLM API** (optional) | Groq `openai/gpt-oss-20b` default | Optional tool-calling layer for AI support when `LLM_API_KEY` is set; deterministic fallback otherwise |
-| **Render** | — | Backend hosting (Express API + SSE + BullMQ workers) + Key Value Redis via the `render.yaml` Blueprint |
+| **Render** | — | Backend hosting (Express API + SSE + BullMQ workers) via the `render.yaml` Blueprint; Redis comes from a Render Key Value instance or any Redis-compatible URL passed as `REDIS_URL` |
 | **Vercel** | — | Frontend hosting for the ReactJS SPA (`vercel.json` / `client/vercel.json`, `VITE_API_BASE_URL` -> Render API) |
 | **MongoDB Atlas** | — | Managed MongoDB replica set (free M0) for the production `MONGODB_URI` |
 
@@ -185,7 +185,7 @@ flowchart LR
 ├── LICENSE                    # MIT License (Copyright (c) 2026 22Rupesh)
 ├── docker-compose.yml         # Optional MongoDB 8 replica set (rs0) + Redis (noeviction)
 ├── .env.example               # All supported environment variables
-├── render.yaml                # Render Blueprint: backend web service + Key Value Redis
+├── render.yaml                # Render Blueprint: backend web service (prompts for MONGODB_URI + REDIS_URL)
 ├── vercel.json                # Vercel config when Root Directory is the repo root
 ├── .gitignore                 # Excludes .env, .local, node_modules, logs, dist, coverage
 ├── eslint.config.js
@@ -971,16 +971,18 @@ Exit code is `0` only when `ok` is `true` (all orders delivered, zero double ass
 
 ## Deploying (Vercel + Render)
 
-Recommended topology: **Vercel** serves the static ReactJS SPA (`client/`), **Render** runs the backend (`tomato-live-api`: Express API + SSE gateway + BullMQ workers) with a Render Key Value Redis (`tomato-live-redis`), and **MongoDB Atlas** provides the managed replica set. The API has CORS enabled, so the Vercel origin can call the Render origin directly. Nothing is deployed automatically by this repository; the steps below use your own Vercel, Render and Atlas accounts.
+Recommended topology: **Vercel** serves the static ReactJS SPA (`client/`), **Render** runs the backend (`tomato-live-api`: Express API + SSE gateway + BullMQ workers) with a Redis-compatible datastore (a Render Key Value instance, or any managed Redis URL), and **MongoDB Atlas** provides the managed replica set. The API has CORS enabled, so the Vercel origin can call the Render origin directly. Nothing is deployed automatically by this repository; the steps below use your own Vercel, Render and Atlas accounts.
 
 Deployment files already in the repo:
 
 | File | Purpose |
 |---|---|
-| `render.yaml` | Render Blueprint: free Node web service `tomato-live-api` (region `oregon`, `npm ci`, `npm start`, health `/healthz`) + free Key Value `tomato-live-redis` (`maxmemoryPolicy: noeviction`, internal-only), auto-generates `JWT_SECRET`, and prompts once for `MONGODB_URI` |
+| `render.yaml` | Render Blueprint: free Node web service `tomato-live-api` (region `oregon`, `npm ci`, `npm start`, health `/healthz`), auto-generates `JWT_SECRET`, and prompts for `MONGODB_URI` and `REDIS_URL` (see the Redis note below) |
 | `client/vercel.json` | Vercel config when the project Root Directory is `client/` (Vite auto-detected; `/demo` rewrite to `/index.html`) |
 | `vercel.json` | Vercel config when the project Root Directory is the repo root (`npm --prefix client ci`, `npm --prefix client run build`, output `client/dist`, `/demo` rewrite) |
 | `client/.env.example` | Documents `VITE_API_BASE_URL` for the split frontend -> backend connection |
+
+> **Why doesn't `render.yaml` create the Redis instance itself?** Render free workspaces allow only **one** free Key Value instance. If the workspace already has one, a Blueprint that defines a second Key Value fails the whole sync with `creating redis: cannot have more than 1 free tier Key Value instance` and the web service is never created. The Blueprint therefore prompts for `REDIS_URL`: paste the existing Key Value's internal URL (same region) or any Redis-compatible URL. If your workspace has no free Key Value yet, create one from the dashboard (step 2.1) or enable the commented Key Value block at the bottom of `render.yaml` to let the Blueprint create it.
 
 > **Single-service alternative:** to host everything on one origin, skip Vercel and create the Render Web Service with build command `npm ci && npm run build`. Express then serves the React SPA at `/` and `/demo` alongside the API. The `render.yaml` Blueprint is tuned for the split deployment, so it only runs `npm ci` on the backend side.
 
@@ -997,16 +999,21 @@ Deployment files already in the repo:
 
    Atlas clusters are replica sets, so multi-document transactions and the startup replica-set assertion work. URL-encode special characters in the password.
 
-### 2. Deploy the backend + Redis on Render (Blueprint, ~2 minutes)
+### 2. Prepare Redis and deploy the backend on Render (Blueprint, ~3 minutes)
 
-1. Open the one-click Blueprint link (or Render Dashboard -> **New +** -> **Blueprint** -> connect `22Rupesh/order-tracking-engine`):
+1. Make sure a Redis-compatible instance is available in **oregon** (the region set in `render.yaml`):
+   - **Already have a free Render Key Value?** Open it in the Render Dashboard -> **Connect** -> copy the **Internal** connection string (`redis://red-xxxxxxxxxxxxxxxxxxxx:6379`). It must be in the same region as `tomato-live-api`; if it lives in another region, either edit `region:` in `render.yaml` to match before syncing, or use an external TLS Redis URL instead.
+   - **No free Key Value yet?** **New +** -> **Key Value** -> **Free**, region `oregon`, Maxmemory Policy `noeviction`, IP allow list empty (private network only) -> **Create Key Value**. Copy the **Internal** URL from **Connect**.
+   - Each Render workspace can have only **one** free Key Value instance. Reuse the existing one, or delete it first only if it is an unused leftover.
+2. Open the one-click Blueprint link (or Render Dashboard -> **New +** -> **Blueprint** -> connect `22Rupesh/order-tracking-engine`):
 
    **https://render.com/deploy?repo=https://github.com/22Rupesh/order-tracking-engine**
 
-2. Sign in with GitHub and grant Render access to the repository. Render reads `render.yaml` from `main` and shows two resources: `tomato-live-api` (Web Service, Free, Oregon) and `tomato-live-redis` (Key Value, Free 25 MB, `noeviction`).
-3. When prompted, paste the Atlas URI into `MONGODB_URI` — the only secret Render asks for. `JWT_SECRET` is generated automatically, and `REDIS_URL` is wired from `tomato-live-redis` over Render's private network.
-4. Click **Apply / Deploy** and wait for the build (`npm ci`) and the `/healthz` health check to pass. Copy the service URL from the dashboard — it is usually `https://tomato-live-api.onrender.com`, but Render appends a suffix if the name is already taken, so always use the exact URL shown.
-5. Sanity-check from your machine (free Render services cold-start in ~30–60 s after 15 minutes of inactivity, so the first request may be slow):
+3. Sign in with GitHub and grant Render access to the repository. Render reads `render.yaml` from `main` and shows one resource: `tomato-live-api` (Web Service, Free, Oregon).
+4. When prompted, paste the Atlas URI into `MONGODB_URI` and the Internal Redis URL into `REDIS_URL`. `JWT_SECRET` is generated automatically.
+   - **Already have a failed/older Blueprint sync?** Render only prompts for `sync: false` variables (like `MONGODB_URI` and `REDIS_URL`) during the initial Blueprint creation; later syncs ignore them. Push/sync the latest `render.yaml`, and if `tomato-live-api` is created without those values, open it -> **Environment** -> add `MONGODB_URI` and `REDIS_URL` -> **Save Changes** (this triggers a redeploy).
+5. Click **Apply / Deploy** and wait for the build (`npm ci`) and the `/healthz` health check to pass. Copy the service URL from the dashboard — it is usually `https://tomato-live-api.onrender.com`, but Render appends a suffix if the name is already taken, so always use the exact URL shown.
+6. Sanity-check from your machine (free Render services cold-start in ~30–60 s after 15 minutes of inactivity, so the first request may be slow):
 
    ```bash
    curl https://<backend>.onrender.com/healthz
@@ -1016,7 +1023,7 @@ Deployment files already in the repo:
    curl.exe -I https://<backend>.onrender.com/               # 302 -> /docs (the SPA lives on Vercel)
    ```
 
-6. Optional: run the live smoke test / simulator against the deployment (`ENABLE_EVAL_ACTORS=true` is already set in `render.yaml`):
+7. Optional: run the live smoke test / simulator against the deployment (`ENABLE_EVAL_ACTORS=true` is already set in `render.yaml`):
 
    ```bash
    npm run smoke -- --url https://<backend>.onrender.com
@@ -1030,7 +1037,7 @@ Blueprint environment variables (already in `render.yaml`; adjust in the Render 
 | `NODE_ENV` | `production` |
 | `NODE_VERSION` | `22.19.0` |
 | `MONGODB_URI` | Atlas SRV URI (prompted at Blueprint creation) |
-| `REDIS_URL` | wired from `tomato-live-redis` (`fromService.property: connectionString`) |
+| `REDIS_URL` | Internal URL of a Render Key Value in `oregon` (prompted at Blueprint creation), or any Redis-compatible URL |
 | `JWT_SECRET` | `generateValue: true` (256-bit random) |
 | `JWT_EXPIRES_IN` | `24h` |
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (change for production; must match the simulator/webhook clients) |
@@ -1040,7 +1047,7 @@ Blueprint environment variables (already in `render.yaml`; adjust in the Render 
 | `QUEUE_PREFIX` | `tomato` |
 | `LLM_API_KEY` | empty (deterministic support); add a Groq key in the dashboard to enable the tool-calling LLM |
 
-> Notes: Render sets `PORT` automatically, so do not set it in the dashboard. Free web services spin down after 15 minutes without traffic and wake on the next request (the first `/healthz` may take ~30–60 s). While asleep, workers and schedulers are paused with the service.
+> Notes: Render sets `PORT` automatically, so do not set it in the dashboard. Free web services spin down after 15 minutes without traffic and wake on the next request (the first `/healthz` may take ~30–60 s). While asleep, workers and schedulers are paused with the service. The free Render Key Value is in-memory only (25 MB, 50 connections): if it restarts, unfinished BullMQ jobs are gone and the offline sweeper re-dispatches affected orders.
 
 ### 3. Point the Vercel frontend at the Render backend
 
@@ -1071,8 +1078,8 @@ Blueprint environment variables (already in `render.yaml`; adjust in the Render 
 
 ### 5. Optional: manual Render setup (without the Blueprint)
 
-- **Key Value**: New + -> Key Value -> Free, region `oregon`, max memory policy `noeviction`, persistence off, IP allow list empty (private network only).
-- **Web Service**: New + -> Web Service -> connect the repo -> Runtime **Node**, region `oregon`, build command **`npm ci`**, start command **`npm start`**, health check path **`/healthz`** (use build command `npm ci && npm run build` if you want Express to serve the SPA too).
+- **Key Value**: reuse your existing free instance or create New + -> Key Value -> Free, region `oregon`, max memory policy `noeviction`, persistence off, IP allow list empty (private network only). Only one free Key Value instance is allowed per workspace.
+- **Web Service**: New + -> Web Service -> connect the repo -> Runtime **Node**, region `oregon` (or the same region as your Key Value), build command **`npm ci`**, start command **`npm start`**, health check path **`/healthz`** (use build command `npm ci && npm run build` if you want Express to serve the SPA too).
 - Add the environment variables from the table above, using the Key Value's **internal** connection string for `REDIS_URL`.
 
 Share the deployed backend base URL (and the Vercel URL) with the evaluator.
@@ -1129,7 +1136,9 @@ Share the deployed backend base URL (and the Vercel URL) with the evaluator.
 |---|---|
 | Vercel site loads but the health pill is offline and `/demo` API calls return 404 | `VITE_API_BASE_URL` was not set at build time. Add it in Vercel -> Settings -> Environment Variables (`https://<backend>.onrender.com`, no trailing slash) and redeploy. |
 | Vercel build installs backend packages or fails around `file:..` | Ensure Root Directory is either repo root (tracked `vercel.json` runs `npm --prefix client ci`) or `client/` (Vite preset). The stray `tomato-live: file:..` dependency was removed from `client/package.json`; if an old project cached it, trigger a clean redeploy. |
-| Render deploy fails its health check or `/healthz` returns 503 | Check Render logs. `MONGODB_URI` must be an Atlas replica-set SRV URI with the database user password URL-encoded; allow `0.0.0.0/0` in Atlas Network Access; `REDIS_URL` must be the same-region Key Value connection string with `noeviction`; `RUN_WORKERS=true`. `/healthz` stays 503 until Mongo, Redis and workers are all ready. |
+| Render Blueprint sync fails with `creating redis: cannot have more than 1 free tier Key Value instance` | Your Render workspace already has a free Key Value instance. `render.yaml` no longer creates a second one — it prompts for `REDIS_URL`. Sync the latest `render.yaml`; if Redis is not prompted on a re-sync, add `REDIS_URL` manually in `tomato-live-api` -> Environment (the existing Key Value's **Internal** URL, same region). If the existing instance is an unused leftover, delete it or keep it for reuse. |
+| Render service was created without `MONGODB_URI` / `REDIS_URL` (health check fails, app falls back to localhost) | `sync: false` values are only prompted during the initial Blueprint creation. Open `tomato-live-api` -> **Environment** -> add `MONGODB_URI` and `REDIS_URL` -> **Save Changes** (auto-redeploys), or delete the Blueprint/service and re-run the one-click link. |
+| Render deploy fails its health check or `/healthz` returns 503 | Check Render logs. `MONGODB_URI` must be an Atlas replica-set SRV URI with the database user password URL-encoded; allow `0.0.0.0/0` in Atlas Network Access; `REDIS_URL` must be the same-region Key Value connection string with `noeviction` (or an external TLS Redis URL); `RUN_WORKERS=true`. `/healthz` stays 503 until Mongo, Redis and workers are all ready. |
 | First request to Render after a quiet period returns 502/503 or times out | The free web service spun down after 15 minutes of inactivity; wait ~30–60 s for it to wake and retry. While asleep, BullMQ workers and schedulers are paused with the service. |
 | `curl.exe -I https://<backend>.onrender.com/` returns `302` to `/docs` | Expected for the split deployment (SPA is hosted on Vercel). For single-service hosting, set the Render build command to `npm ci && npm run build` so `client/dist` exists. |
 | Demo/SSE works on localhost but not from the Vercel domain | Confirm `VITE_API_BASE_URL` equals the Render `https://` origin (no trailing slash) and that the Vercel deployment was rebuilt after setting it; cross-origin SSE needs `ENABLE_EVAL_ACTORS=true` on the backend for the demo actors and CORS is already enabled server-side. |

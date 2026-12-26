@@ -1,9 +1,17 @@
-# Render Blueprint: deploy the Tomato Live backend (Express API + SSE + BullMQ workers)
-# with a Render Key Value (Redis-compatible) instance. The frontend is hosted separately
-# on Vercel; see README "Deploying (Vercel + Render)" for the split-deployment walkthrough.
+# Render Blueprint: deploy the Tomato Live backend (Express API + SSE + BullMQ workers).
+# The frontend is hosted separately on Vercel; see README "Deploying (Vercel + Render)".
+#
+# Render free workspaces allow only ONE free Key Value (Redis-compatible) instance.
+# So this Blueprint does NOT create a Key Value itself: it prompts for REDIS_URL so you
+# can reuse an existing free Key Value from the same region, or any managed Redis URL.
+#   Render Dashboard -> Key Value -> Connect -> copy the "Internal" URL
+#   (format: redis://red-xxxxxxxxxxxxxxxxxxxx:6379)
+# If your workspace has no free Key Value yet, create one first:
+#   New + -> Key Value -> Free, region oregon, maxmemoryPolicy noeviction, IP allow list empty.
+# Then paste its Internal URL into REDIS_URL when Render prompts for it.
 #
 # One-click launch: https://render.com/deploy?repo=https://github.com/22Rupesh/order-tracking-engine
-# The only secret requested during setup is MONGODB_URI (MongoDB Atlas free M0 replica set).
+# Secrets requested at Blueprint creation: MONGODB_URI (Atlas M0 SRV URI) and REDIS_URL.
 # For a single-service deployment (Render serves the SPA too), set buildCommand to
 # "npm ci && npm run build" manually in the Render Dashboard after the Blueprint sync.
 services:
@@ -23,10 +31,7 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: tomato-live-redis
-          property: connectionString
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
@@ -46,10 +51,22 @@ services:
       - key: LLM_API_KEY
         value: ""
 
-  - type: keyvalue
-    name: tomato-live-redis
-    plan: free
-    region: oregon
-    maxmemoryPolicy: noeviction
-    persistenceMode: "off"
-    ipAllowList: []
+# Optional: let Render create the free Key Value in this workspace.
+# Only possible when your workspace has NO other free Key Value instance.
+# To use it:
+#   1. Delete the "- key: REDIS_URL / sync: false" entry from the web service above.
+#   2. Add this entry to the web service's envVars instead:
+#        - key: REDIS_URL
+#          fromService:
+#            type: keyvalue
+#            name: tomato-live-redis
+#            property: connectionString
+#   3. Uncomment the block below.
+#
+#  - type: keyvalue
+#    name: tomato-live-redis
+#    plan: free
+#    region: oregon
+#    maxmemoryPolicy: noeviction
+#    persistenceMode: "off"
+#    ipAllowList: []
