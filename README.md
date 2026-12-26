@@ -1,33 +1,109 @@
 # Tomato Live
 
-Concurrency-safe food-delivery order dispatch and live-tracking backend built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 + Mongoose 8 (replica set transactions), Redis + BullMQ 5, Server-Sent Events, and Zod**. Predictable server-side totals include demand-based surge pricing, dispatch is fully asynchronous, and rider assignment is protected by ACID transactions and unique indexes so concurrent accepts can never double-assign a rider or breach capacity.
+**Concurrency-safe food-delivery order dispatch, live tracking, payments and grounded AI support — plus a bundled interactive website.**
 
-A **bundled React website** (landing page + interactive live-order demo under `client/`) is served from the same server at `http://localhost:4000/`.
+Built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 replica set + Mongoose 8 (ACID transactions), Redis + BullMQ 5, Server-Sent Events, Zod, and React 19 + Vite 8**.
 
-See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, configuration reference and checkpoint plan.
+- **Repository:** <https://github.com/22Rupesh/order-tracking-engine>
+- **Product/API contract:** [`PRD.md`](./PRD.md)
+- **Run locally:** open <http://localhost:4000/> (website), <http://localhost:4000/demo> (live demo), <http://localhost:4000/docs> (Swagger UI)
+
+| At a glance | Value |
+|---|---|
+| API surface | 13 OpenAPI paths + 1 eval-gated website payment helper (intentionally outside OpenAPI) |
+| Website | React 19 SPA in `client/`, served by Express from `client/dist` at `/` (landing) and `/demo` (live order demo) |
+| Automated tests | **10 Vitest files / 85 tests** (sequential, isolated DB + queue prefix per file) plus ESLint |
+| Live smoke test | `npm run smoke` — 20 end-to-end checks against a running server |
+| Load simulator | `npm run simulate -- --riders 100 --orders 300 --duration 120` — verified **300/300 delivered, 0 double assignments, 0 capacity breaches, 0 errors** |
+| Docker required? | **No** — `npm run local:up` starts local Redis + MongoDB replica set; Docker Compose is an optional alternative |
+| Verified on | Windows, Node 22.19.0, MongoDB 8.0 replica set `rs0`, Redis 8.12.2 |
 
 ---
 
-## Features
+## Table of Contents
 
-- **Auth**: register/login with bcrypt and HS256 JWTs (`sub`, `role`, `iat`, `exp`).
-- **Eval actors hook**: `POST /api/eval/actors` (only when `ENABLE_EVAL_ACTORS=true`) seeds online riders in MongoDB + Redis GEO (50-400 m jitter), restaurants with menus and customers, returning `{id, token}` pairs. A restaurant actor's `id` is the Restaurant document id and its `token` belongs to the owning restaurant User.
-- **Orders**: idempotent `POST /api/orders` (`Idempotency-Key`; 201 then 200 replay with `X-Idempotent-Replay: true`, 409 on payload conflict), server-priced totals (`subtotal * surge_multiplier + delivery_fee`), full order view with dynamic ETA, rider location, batch group and events.
-- **Order state machine**: `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED` plus role-scoped cancellations, payment gate (`PAYMENT_REQUIRED`), terminal immunity, capacity release and offer cancellation rules.
-- **Async dispatch & atomic offers**: `ACCEPTED -> READY` only enqueues a BullMQ job; offers expire after 30 s with 2s/4s/6s retries (up to 10); accepting is a MongoDB transaction with capacity and assignment invariants, plus 410 `OFFER_EXPIRED` once past `expiresAt`.
-- **Hot-path rider locations**: one Redis pipeline per ping (GEOADD/HSET/ZADD/SADD); batched Mongo flusher with `bulkWrite`; 7-day TTL `RiderLocationLog`; Lua-guarded offline sweeper.
-- **Live tracking SSE**: `/api/orders/:id/track` with initial `snapshot`, then `status`, `location`, `eta`, `assignment` events, monotonic `id:`, 15 s keepalives, throttled location broadcasts, and zero leaked Redis subscriptions.
-- **Signed payment webhook**: raw-body HMAC-SHA256 (`X-Signature: t=<unix>,v1=<hex>` over `${t}.${rawBody}`), 300 s timestamp tolerance, amount verification, idempotent `ProcessedWebhookEvent`, atomic `PAID` + `PLACED -> ACCEPTED`.
-- **Grounded AI support**: `/api/support/ask` with deterministic tools (`get_order_status`, `get_order_events`, `get_rider_eta`, `classify_delay_reason`), seven delay reasons, 7-key grounded response, optional OpenAI-compatible LLM tool-calling layer and deterministic fallback when `LLM_API_KEY` is empty or upstream fails.
-- **Bonus B1**: route batching (second order onto a rider with one active order, capacity >= 2, restaurant gap <= 1 km, dropoff detour <= 2 km, shared `batch_group_id`, `batched: true`).
-- **Bonus B2**: demand/supply surge per `geohash5` zone (1.0-2.0, refreshed every 10 s) and widened dispatch radii under surge.
-- **Bonus B3**: Redis Lua sliding-window rate limits with `RateLimit-*` headers, 429 `RATE_LIMITED` + `Retry-After`.
-- **Canonical error envelope**: every non-2xx JSON response is `{ "error": { "code", "message", "details", "request_id" } }` with matching `X-Request-Id`.
-- **Docs**: Swagger UI at `/docs` (HTTP 200 directly) and OpenAPI 3.1 JSON at `/docs/openapi.json`.
-- **Website**: React 19 + Vite 8 single-page app built to `client/dist` and served by Express at `/` (with SPA fallback for `/demo`). When no build exists, `/` falls back to a 302 redirect to `/docs` — never a 404.
-  - `/` — marketing landing page (hero, live `/healthz` pill, features, flow, architecture, CTA).
-  - `/demo` — interactive demo that calls the **real API**: customer register/login or quick demo account, one click seeds a demo kitchen (1 restaurant + 4 online eval riders), pick food from the default menu, place an order, pay through a server-signed HMAC webhook, then watch the kitchen + riders drive the order via an in-page autopilot over public endpoints while SSE streams live location/ETA/status into an animated map. Includes grounded AI support chat tied to the active order and locally remembered recent orders.
-  - `POST /api/web/demo/pay/:id` — website-only helper (gated by `ENABLE_EVAL_ACTORS=true`, customer/admin auth + ownership) that signs and processes a real `evt_demo_<orderId>` payment webhook server-side so the webhook secret never reaches the browser; repeat calls are idempotent. It is documented here and in `PRD.md` but intentionally not added to the OpenAPI path list (the evaluator contract expects the exact 13 paths).
+1. [Overview](#overview)
+2. [System Architecture](#system-architecture)
+3. [Tech Stack](#tech-stack)
+4. [Project Layout](#project-layout)
+5. [Quick Start (From Fresh Clone)](#quick-start-from-fresh-clone)
+6. [Running the Service](#running-the-service)
+7. [Website & Interactive Demo](#website--interactive-demo)
+8. [Environment Variables](#environment-variables)
+9. [End-to-End Process Workflows](#end-to-end-process-workflows)
+10. [API Reference](#api-reference)
+11. [Testing & Verification](#testing--verification)
+12. [Load Simulator](#load-simulator)
+13. [Deploying to Render](#deploying-to-render)
+14. [Scripts Reference](#scripts-reference)
+15. [Troubleshooting](#troubleshooting)
+16. [Security Notes](#security-notes)
+
+---
+
+## Overview
+
+Tomato Live is a single deployable Node service (API + SSE gateway + BullMQ workers + bundled website) for food-delivery order dispatch and live tracking.
+
+**Core capabilities**
+
+- **Auth** — register/login with bcrypt and HS256 JWTs (`sub`, `role`, `iat`, `exp`).
+- **Eval actors hook** — `POST /api/eval/actors` (only when `ENABLE_EVAL_ACTORS=true`) seeds online riders in MongoDB + Redis GEO (50–400 m jitter), restaurants with menus and customers, returning `{id, token}` pairs. A restaurant actor's `id` is the Restaurant document id and its `token` belongs to the owning restaurant User.
+- **Idempotent orders** — `POST /api/orders` requires `Idempotency-Key`; identical replay returns `200` with `X-Idempotent-Replay: true`, payload conflict returns `409`, server computes all money, and order views include dynamic ETA, rider location, batch group and audit events.
+- **Order state machine** — `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED` plus role-scoped cancellations, payment gate (`PAYMENT_REQUIRED`), terminal immunity, capacity release and offer cancellation.
+- **Async dispatch & atomic offers** — `ACCEPTED -> READY` only enqueues a BullMQ job; offers expire after 30 s; accepting is a MongoDB transaction with capacity/assignment invariants and `410 OFFER_EXPIRED` past `expiresAt`.
+- **Hot-path rider locations** — one Redis pipeline per ping (`GEOADD`/`HSET`/`ZADD`/`SADD`), batched Mongo flusher (`bulkWrite`), 7-day TTL `RiderLocationLog`, Lua-guarded offline sweeper.
+- **Live tracking SSE** — `/api/orders/:id/track` starts with `snapshot`, then `status`, `location`, `eta`, `assignment` events with monotonic `id:`, 15 s keepalives, throttled location broadcasts and zero leaked Redis subscriptions.
+- **Signed payment webhook** — raw-body HMAC-SHA256 (`X-Signature: t=<unix>,v1=<hex>` over `${t}.${rawBody}`), 300 s timestamp tolerance, amount verification, idempotent `ProcessedWebhookEvent`, atomic `PAID` + `PLACED -> ACCEPTED`.
+- **Grounded AI support** — `/api/support/ask` with deterministic tools (`get_order_status`, `get_order_events`, `get_rider_eta`, `classify_delay_reason`), seven delay reasons, exactly 7 response keys, optional OpenAI-compatible LLM layer with grounding guardrail and deterministic fallback.
+- **Bonus B1: route batching** — second order onto a rider with one active order when `capacity >= 2`, restaurant gap `<= 1 km`, dropoff detour `<= 2 km`, shared `batch_group_id`, `batched: true`.
+- **Bonus B2: surge pricing** — demand/supply per `geohash5` zone (1.0–2.0, refreshed every 10 s) and widened dispatch radii under surge.
+- **Bonus B3: rate limits** — Redis Lua sliding-window limits with `RateLimit-*` headers and `429 RATE_LIMITED` + `Retry-After`.
+- **Canonical error envelope** — every non-2xx JSON response is `{ "error": { "code", "message", "details", "request_id" } }` with matching `X-Request-Id`.
+- **Docs** — Swagger UI at `/docs` (HTTP 200 directly, no redirect) and OpenAPI 3.1 JSON at `/docs/openapi.json`.
+- **Website** — `/` landing page and `/demo` interactive live order demo calling the real API, with SSE live map, autopilot riders and grounded support chat.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    B["Browser website<br/>/ and /demo"]
+    S["Load simulator<br/>scripts/simulator.js"]
+    T["Tests / evaluator<br/>Vitest + Supertest"]
+  end
+
+  B -->|"HTTP + SSE"| API["Express 5 app<br/>server/src/app.js"]
+  S --> API
+  T --> API
+
+  API --> ROUTES["Routes: auth · eval · orders · riders<br/>track · payments · support · web demo"]
+  ROUTES --> SVC["Services: order · dispatch · location<br/>tracking · eta · payment · support"]
+  SVC --> M[("MongoDB 8 replica set<br/>transactions · unique indexes · TTL")]
+  SVC --> R[("Redis<br/>GEO · hashes · ZSETs · pub/sub<br/>rate limits · surge")]
+  SVC --> Q[["BullMQ queues<br/>dispatch · offer-timeout · maintenance"]]
+
+  Q --> W["Workers + repeatable schedulers<br/>loc-flusher · offline-sweeper · surge-calc"]
+  W --> M
+  W --> R
+  R -. "pub/sub order:track:<orderId>" .-> API
+  API -->|"HTML / JS / CSS"| B
+```
+
+**Request path**
+
+1. `requestId` middleware assigns/propagates `X-Request-Id`.
+2. Raw-body router handles `POST /api/payments/webhook` **before** `express.json()` so HMAC verifies the exact bytes.
+3. JSON parser, CORS, static SPA (`client/dist`) and API routers.
+4. Routes apply rate limits, authentication, Zod validation and ownership checks.
+5. Services talk to MongoDB (transactions), Redis (hot path/pub-sub) and BullMQ queues.
+6. Errors pass through the single error handler and become the canonical envelope.
+
+**One service by default**
+
+`npm start` runs the HTTP API + SSE + BullMQ workers + maintenance schedulers in one process. You can split them with `RUN_API` / `RUN_WORKERS` (see [Running the Service](#running-the-service)).
 
 ---
 
@@ -35,10 +111,10 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 
 | Layer | Choice |
 |---|---|
-| Runtime | Node.js >= 20 (verified on Node 22.19.0), ESM JavaScript with JSDoc |
+| Runtime | Node.js `>= 20` (ESM JavaScript + JSDoc), verified on Node 22.19.0 |
 | HTTP | Express 5, Zod validation, CORS |
-| Database | MongoDB 8.0 replica set (required for transactions), Mongoose 8 |
-| Queue/cache | Redis 7.4+/Valkey (verified on Redis 8.12.2), ioredis, BullMQ 5 |
+| Database | MongoDB 8 replica set (required for transactions), Mongoose 8 |
+| Queue/cache | Redis 7.4+ / Valkey (verified on Redis 8.12.2), ioredis, BullMQ 5 |
 | Realtime | Server-Sent Events + Redis Pub/Sub |
 | Auth | jsonwebtoken (HS256), bcryptjs |
 | Docs | swagger-ui-express + hand-authored OpenAPI 3.1 |
@@ -49,24 +125,27 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 
 ## Project Layout
 
-```
+```text
 .
 ├── AGENTS.md                  # Engineering + verification rules
-├── PRD.md                     # Full requirements / API / design contract
+├── PRD.md                     # Complete requirements / API / design contract
 ├── README.md
-├── docker-compose.yml         # MongoDB 8 replica set (rs0) + Redis (noeviction)
-├── .env.example               # All supported environment variables (copy to .env)
+├── docker-compose.yml         # Optional MongoDB 8 replica set (rs0) + Redis (noeviction)
+├── .env.example               # All supported environment variables
 ├── .gitignore                 # Excludes .env, .local, node_modules, logs, dist, coverage
 ├── eslint.config.js
 ├── vitest.config.js
 ├── package.json
+├── package-lock.json
 ├── scripts/
 │   ├── local-services.js      # Docker-free local Redis + MongoDB replica-set launcher
-│   └── simulator.js           # Real-HTTP load simulator (100 riders / 300 orders)
+│   ├── simulator.js           # Real-HTTP load simulator (100 riders / 300 orders)
+│   └── smoke.js               # Live 20-check end-to-end smoke test (npm run smoke)
 ├── client/                    # React 19 + Vite 8 website (built to client/dist, served at /)
 │   ├── index.html
 │   ├── package.json
-│   ├── vite.config.js         # dev proxy for /api, /healthz, /docs -> :4000
+│   ├── package-lock.json
+│   ├── vite.config.js         # Dev proxy for /api, /healthz, /docs, /openapi.json -> :4000
 │   ├── public/favicon.svg
 │   └── src/
 │       ├── main.jsx / App.jsx / styles.css
@@ -84,7 +163,7 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
     │   ├── queue.js           # Queue names, maxRetriesPerRequest:null, bounded jobs
     │   ├── db.js / redis.js   # Connections + replica set assertion
     │   ├── errors.js          # AppError
-    │   ├── config/env.js      # Zod-validated environment config
+    │   ├── config/env.js      # Zod-validated environment config (dotenv)
     │   ├── docs/openapi.js    # OpenAPI 3.1 specification
     │   ├── middleware/        # auth, requestId, errorHandler, validate, rateLimit
     │   ├── models/            # User, Restaurant, Order, Offer, DispatchAssignment,
@@ -112,239 +191,329 @@ See [`PRD.md`](./PRD.md) for the complete API contract, data model, algorithms, 
 
 ---
 
-## Quick Start (No Docker Required)
+## Quick Start (From Fresh Clone)
 
-Prerequisites: Node.js >= 20, MongoDB 8 (`mongod`), and Redis 7.4+ / Memurai (or a portable Redis build under `.local/tools/redis/`). **Docker and Docker Compose are not required.**
+### Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| Node.js `>= 20` + npm | Verified on Node 22.19.0 |
+| MongoDB 8 (`mongod`) | Must run as a **replica set** (`--replSet rs0` + `rs.initiate`) — transactions require it. A standalone MongoDB on port 27017 is not sufficient. |
+| Redis 7.4+ / Valkey / Memurai | `maxmemory-policy noeviction` recommended for BullMQ. A portable Redis under `.local/tools/redis/` is auto-detected. |
+| Docker / Docker Compose | **Optional** — not required for local setup, tests or the website |
+
+### Docker-free setup (recommended)
 
 ```bash
-# 1. Install dependencies
-npm install
+git clone https://github.com/22Rupesh/order-tracking-engine.git
+cd order-tracking-engine
 
-# 2. Start local Redis + a single-node MongoDB replica set (rs0) in the background
+# 1. Install root dependencies (uses package-lock.json)
+npm ci
+
+# 2. Start local Redis + single-node MongoDB replica set (rs0)
+#    - creates .env from .env.example with a random JWT_SECRET if missing
+#    - stores data/logs under .local/ (gitignored)
+#    - skips starting a service that is already reachable
 npm run local:up
-# -> finds local mongod (PATH / Program Files) and redis-server (PATH / Memurai / .local/tools/redis)
-# -> creates .env from .env.example with a random JWT_SECRET if .env does not exist
-# -> stores data/logs under .local/ (gitignored) and initiates replica set rs0 via the Node driver
 
-# 3. Build the website (React SPA -> client/dist; installs client deps on first run)
+# 3. Build the React website into client/dist (installs client deps on first run)
 npm run build
 
-# 4. Start the API + SSE + workers + website
-npm start
-# or: npm run build && npm run local:dev   (runs local:up, then node --watch server/src/server.js)
-```
-
-Check the stack:
-
-```bash
-# Windows: use curl.exe (PowerShell's curl alias lacks -I)
-npm run local:status    # Redis, MongoDB replica-set primary, and GET /healthz
-
-curl http://localhost:4000/healthz
-# {"status":"ok","mongo":"connected","redis":"ready","workers":true}
-
-curl -I http://localhost:4000/docs              # HTTP/1.1 200 OK (no redirect)
-curl http://localhost:4000/docs/openapi.json    # OpenAPI 3.1 JSON
-```
-
-- **Website**: open <http://localhost:4000/> (landing page) and <http://localhost:4000/demo> (interactive live order demo). Root `/` serves `client/dist/index.html` when built; if `client/dist` is missing, `/` falls back to a 302 redirect to `/docs`.
-- **Swagger UI**: open <http://localhost:4000/docs>.
-- **Interactive demo requires `ENABLE_EVAL_ACTORS=true`** in `.env` (the `local:up` command creates `.env` from `.env.example`; set `ENABLE_EVAL_ACTORS=true` there if it is `false`).
-
-`npm run local:up` only starts services that are not already reachable. `npm run local:down` stops only processes it started itself (tracked in `.local/pids.json`); externally started Redis/MongoDB is left untouched.
-
-### No-Docker options and manual setup
-
-- **Use an existing local Redis + MongoDB replica set**: set `MONGODB_URI` / `REDIS_URL` in `.env` and run `npm start`. MongoDB must be a replica set (`--replSet rs0` + `rs.initiate`), not standalone, because orders use transactions.
-- **Binary overrides**: `REDIS_SERVER_BIN` (e.g. `C:\path\to\redis-server.exe`) and `MONGOD_BIN` (e.g. `C:\Program Files\MongoDB\Server\8.0\bin\mongod.exe`). If Redis is not installed, put a portable Redis build under `.local/tools/redis/` (auto-detected, gitignored).
-- **Manual startup** (if you prefer not to use `local:up`):
-  ```bash
-  redis-server --appendonly yes --maxmemory-policy noeviction
-  mongod --replSet rs0 --port 27017 --bind_ip 127.0.0.1 --dbpath C:\data\tomato-mongo
-  # once, with any MongoDB client:
-  mongosh --port 27017 --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-  ```
-- **Verified local setup**: on Windows this repo ran with Redis 8.12.2 on `127.0.0.1:6379` and MongoDB 8.0 replica set `rs0` on `127.0.0.1:27018` (`.env` points there). Any ports work as long as `.env` matches and the ports are free.
-- The local manager is plain Node and works on Windows, macOS and Linux (searches `PATH`, Homebrew/standard paths, Windows Program Files, and `.local/tools/`).
-
-### Optional: Docker Compose alternative
-
-If Docker with Compose is available and you prefer containers, `docker-compose.yml` starts MongoDB 8 (`rs0`) and Redis (`noeviction`) on ports 27017/6379:
-
-```bash
-docker compose up -d
-cp .env.example .env   # edit JWT_SECRET; default MONGODB_URI/REDIS_URL match the compose ports
+# 4. Start API + SSE + workers + website
 npm start
 ```
 
-> **Never commit `.env`.** `.gitignore` excludes `.env`, `.env.*` (except `.env.example`) and `.local/`.
+> **If port 27017 is already occupied by a standalone MongoDB (or another service):**
+> set a free port in `.env` before running `npm run local:up`, for example:
+>
+> ```dotenv
+> MONGODB_URI=mongodb://127.0.0.1:27018/tomato_live?replicaSet=rs0
+> ```
+>
+> Then rerun `npm run local:up`. The local launcher starts its own `mongod` on the port from `MONGODB_URI`. This exact configuration (Mongo replica set `rs0` on `127.0.0.1:27018`, Redis on `127.0.0.1:6379`) was verified on Windows.
 
-### Running a dedicated worker process
-
-By default `npm start` runs API + SSE + BullMQ workers in one service. To split them:
+### Verify it is running
 
 ```bash
-# API process only
+npm run local:status
+# [local] Redis:   redis://127.0.0.1:6379 -> READY
+# [local] MongoDB: 127.0.0.1:27018 (replSet rs0) -> READY (PRIMARY)
+# [local] API:     http://127.0.0.1:4000/healthz -> 200 {"status":"ok","mongo":"connected","redis":"ready","workers":true}
+
+curl.exe http://localhost:4000/healthz
+# Windows PowerShell: use curl.exe (plain `curl` is an alias without -I/-H flags)
+curl.exe -I http://localhost:4000/docs
+curl.exe http://localhost:4000/docs/openapi.json
+```
+
+| URL | What it serves |
+|---|---|
+| <http://localhost:4000/> | Built website landing page (`200 text/html`; falls back to `302 /docs` only if `client/dist` is missing) |
+| <http://localhost:4000/demo> | Interactive live order demo (real API + SSE) |
+| <http://localhost:4000/docs> | Swagger UI (`200` directly, no redirect) |
+| <http://localhost:4000/docs/openapi.json> | OpenAPI 3.1 JSON (exact 13 evaluator paths) |
+| <http://localhost:4000/healthz> | Health JSON `{status, mongo, redis, workers}` |
+
+- The interactive `/demo` page needs `ENABLE_EVAL_ACTORS=true` in `.env` (default in `.env.example`).
+- `npm run local:up` only starts services that are not already reachable. `npm run local:down` stops only processes it started itself (tracked in `.local/pids.json`); externally started Redis/MongoDB and your API server are left untouched.
+
+### Alternative: Docker Compose
+
+```bash
+docker compose up -d      # MongoDB 8 (rs0, ports 27017) + Redis 7.4 (noeviction, port 6379)
+cp .env.example .env      # optional: edit JWT_SECRET
+npm ci
+npm run build
+npm start
+```
+
+### Alternative: existing/managed MongoDB + Redis
+
+Set `MONGODB_URI` (a replica-set URI, e.g. Atlas) and `REDIS_URL` in `.env`, then `npm ci && npm run build && npm start`. No local launcher needed.
+
+**Never commit `.env`.** `.gitignore` excludes `.env`, `.env.*` (except `.env.example`) and `.local/`.
+
+---
+
+## Running the Service
+
+| Mode | Command | Notes |
+|---|---|---|
+| Single process (API + SSE + workers + schedulers) | `npm start` | Default for local use and Render |
+| Development watch | `npm run dev` | Restarts `server/src/server.js` on file changes |
+| API only | `RUN_API=true RUN_WORKERS=false npm start` | Uses a separate worker process |
+| Worker only | `npm run worker` | Sets `RUN_API=false`; no HTTP listener |
+| Local services + watch | `npm run local:dev` | Runs `local:up` then `node --watch server/src/server.js` |
+| Website hot-reload dev server | `npm run client:dev` | Vite on `:5173`, proxies `/api`, `/healthz`, `/docs`, `/openapi.json` to `http://127.0.0.1:4000` |
+| Build website | `npm run build` | Installs client deps if needed, builds `client/dist` |
+
+**Split API + worker example (bash):**
+
+```bash
+# Terminal 1 — HTTP API only (no workers)
 RUN_API=true RUN_WORKERS=false npm start
 
-# Worker process only (no HTTP listener)
-npm run worker        # sets RUN_API=false and starts workers + schedulers
+# Terminal 2 — worker + maintenance schedulers only
+npm run worker
 ```
+
+Ensure `RUN_WORKERS=true` in at least one process; otherwise orders reaching `READY` will not dispatch. Both processes must share the same `MONGODB_URI`, `REDIS_URL` and `QUEUE_PREFIX`.
 
 ---
 
 ## Website & Interactive Demo
 
-The bundled client (`client/`) is a React 19 + Vite 8 single-page app with two pages. It has no external CSS framework, fonts, map tiles or runtime network dependencies — everything is bundled locally, so it also works behind restrictive networks.
+The bundled client (`client/`) is a React 19 + Vite 8 single-page app with no external CSS framework, font, map-tile or runtime network dependencies — everything is bundled locally.
 
 | Route | What it is |
 |---|---|
-| `/` | **Landing page** — Tomato-brand hero with an animated order card, live `/healthz` status pill, feature cards (atomic dispatch, SSE, batching/surge, signed webhooks, grounded support, workers), 4-step flow, architecture diagram and CTA. |
-| `/demo` | **Interactive live demo** — drives a real order end-to-end through the public API. |
-| `/docs` | Swagger UI (unchanged). `/docs/openapi.json` is the OpenAPI 3.1 spec. |
-| `/healthz` | Health JSON (unchanged). |
+| `/` | Landing page — Tomato-brand hero with animated order card, live `/healthz` status pill, feature cards, 4-step flow, architecture diagram and CTA |
+| `/demo` | Interactive live demo — drives a real order end-to-end through the public API |
+| `/docs` | Swagger UI |
+| `/docs/openapi.json` | OpenAPI 3.1 spec |
+| `/healthz` | Health JSON |
 
-### Build & dev workflow
+### SPA serving behavior
 
-```bash
-npm run build          # installs client deps if needed + builds client/dist
-npm start              # Express serves client/dist at / and /demo (SPA fallback)
-```
-
-- `GET /` returns `200 text/html` (the SPA) when `client/dist/index.html` exists, else `302 /docs`.
-- Unknown non-API GET paths (including `/demo`) return the SPA. `/api/*`, `/docs*`, `/healthz` and missing files keep their normal JSON 404 / handlers.
+- `GET /` returns `200 text/html` with the built SPA when `client/dist/index.html` exists; otherwise `302 /docs`.
+- Extension-less non-API GET paths (including `/demo`) return the SPA. `/api/*`, `/docs*`, `/healthz` and missing static files keep their normal handlers/JSON 404 envelopes.
 - `client/dist/` and `client/node_modules/` are gitignored; run `npm run build` after cloning or let the Render build command do it.
-- **Hot-reload dev**: run `npm start` (API on `:4000`), then in another terminal `npm run client:dev` (Vite on `http://localhost:5173`). Vite proxies `/api`, `/healthz`, `/docs`, `/openapi.json` to `http://127.0.0.1:4000`.
-- `npm run client:install` installs only the client dependencies; `npm run client:build` runs only `vite build`.
 
-### How the demo works (all real API calls from the browser)
+### How the demo works (every step is a real API call)
 
-1. **Sign in (Step 1)** — `POST /api/auth/register` (customer) or `POST /api/auth/login`, or **Quick demo account** which registers a random `demo_*@tomato.test` customer. Session is kept in `localStorage` under `tomato.session.v1`.
-2. **Start the demo kitchen (Step 2)** — `POST /api/eval/actors` with `{riders: 4, restaurants: 1, customers: 0, near, rider_capacity: 4}`. The returned restaurant id/token and 4 rider ids/tokens are stored under `tomato.kitchen.v1`. Requires `ENABLE_EVAL_ACTORS=true`; otherwise the endpoint (and the demo pay helper) return the canonical 404 envelope.
-3. **Pick food + place order (Step 3)** — menu mirrors the backend's `DEFAULT_MENU` (Margherita Pizza ₹299, Garlic Bread ₹149, Tomato Pasta ₹249, Coke ₹60). `POST /api/orders` with a fresh `Idempotency-Key` (UUID) and a drop-off ~1.6 km from the kitchen; totals/surge/fee are computed by the server.
-4. **Pay (Step 4)** — `POST /api/web/demo/pay/:id` (customer owner or admin). The server builds a deterministic `evt_demo_<orderId>` `payment.succeeded` payload, signs it with `PAYMENT_WEBHOOK_SECRET` using HMAC-SHA256 and feeds it through the real `processPaymentWebhook` pipeline — so payment + `PLACED → ACCEPTED` commit atomically, and repeat clicks return `duplicate: true` without state changes.
+1. **Sign in** — `POST /api/auth/register` (customer) or `POST /api/auth/login`, or **Quick demo account** which registers a random `demo_*@tomato.test` customer. Session is kept in `localStorage` under `tomato.session.v1`.
+2. **Start the demo kitchen** — `POST /api/eval/actors` with `{riders: 4, restaurants: 1, customers: 0, near, rider_capacity: 4}`. The returned restaurant id/token and four rider ids/tokens are stored under `tomato.kitchen.v1`. Requires `ENABLE_EVAL_ACTORS=true`; otherwise the endpoint and demo pay helper return the canonical `404 NOT_FOUND` envelope.
+3. **Pick food + place order** — menu mirrors the backend's default menu (Margherita Pizza ₹299, Garlic Bread ₹149, Tomato Pasta ₹249, Coke ₹60). `POST /api/orders` with a fresh `Idempotency-Key` (UUID) and a drop-off ~1.6 km from the kitchen; totals/surge/fee are computed by the server.
+4. **Pay** — `POST /api/web/demo/pay/:id` (customer owner or admin). The server builds a deterministic `evt_demo_<orderId>` `payment.succeeded` payload, signs it with `PAYMENT_WEBHOOK_SECRET` using HMAC-SHA256 and feeds it through the real `processPaymentWebhook` pipeline — payment + `PLACED -> ACCEPTED` commit atomically, and repeat calls return `duplicate: true` without state changes.
 5. **Autopilot (kitchen + riders)** — while the page is open (toggleable on the live panel), a browser loop uses the eval actors' tokens against the public API:
-   - `ACCEPTED` → after ~2 s the restaurant marks the order `READY` via `POST /api/orders/:id/status` (enqueues the BullMQ dispatch job).
-   - `READY` → riders poll `GET /api/riders/:id/offers`; the first to see the order accepts via `POST /api/riders/:id/offers/:offerId/accept`.
+   - `ACCEPTED` -> after ~2 s the restaurant marks the order `READY` via `POST /api/orders/:id/status` (enqueues the BullMQ dispatch job).
+   - `READY` -> riders poll `GET /api/riders/:id/offers`; the first to see the order accepts via `POST /api/riders/:id/offers/:offerId/accept`.
    - The assigned rider streams `POST /api/riders/:id/location` pings toward the drop-off, marks `PICKED_UP` (~25% of the way) and `DELIVERED` on arrival.
    - Idle demo riders send a location heartbeat every 12 s so the offline sweeper (`RIDER_OFFLINE_SECONDS=60`) keeps them dispatchable.
    - The live panel shows a stepper, totals, live ETA, an SVG map with kitchen/drop-off/rider markers, the audit timeline and the raw SSE wire log.
-6. **SSE tracking** — `new EventSource('/api/orders/:id/track?token=<customer JWT>')` receives `snapshot`, `status`, `location`, `eta`, `assignment` and offer/dispatch lifecycle events, with 1.8 s REST polling as a safety net.
-7. **Grounded AI support** — `POST /api/support/ask` for the active order (quick chips: where is my order, why delayed, when will it arrive). Answers display the detected `delay_reason`, `eta_seconds`, `status`, `grounded` flag and the `tool_calls_used` from the deterministic tools.
-8. **Recent orders** — last 10 orders placed in this browser are remembered under `tomato.orders.v1` (the API has no list-orders endpoint); reset demo data clears kitchen/order/support state.
+6. **SSE tracking** — `new EventSource('/api/orders/:id/track?token=<customer JWT>')` receives `snapshot`, `status`, `location`, `eta`, `assignment` plus offer/dispatch lifecycle events, with 1.8 s REST polling as a safety net.
+7. **Grounded AI support** — `POST /api/support/ask` for the active order (quick chips: where is my order, why delayed, when will it arrive). Answers display the detected `delay_reason`, `eta_seconds`, `status`, `grounded` flag and `tool_calls_used`.
+8. **Recent orders** — the last 10 orders placed in this browser are remembered under `tomato.orders.v1` (the API has no list-orders endpoint); reset demo data clears kitchen/order/support state.
 
-**Security notes:** the webhook secret and eval actor tokens are never exposed through public unauthenticated endpoints beyond the existing eval seam. The demo pay helper is disabled unless `ENABLE_EVAL_ACTORS=true` (set it `false` in production unless you intentionally want the public eval/demo surface). All rate limits remain active (auth 20/min/IP, orders 60/min, locations 300/min, support 10/min) — the demo is deliberately light so normal use stays far below them.
+**Security notes for the demo helper:** `PAYMENT_WEBHOOK_SECRET` never reaches the browser; the helper is disabled unless `ENABLE_EVAL_ACTORS=true` (keep it `false` in production unless you intentionally want the public eval/demo surface). It is documented in this README and `PRD.md` but intentionally not added to `/docs/openapi.json` so the evaluator's exact 13-path OpenAPI contract stays unchanged.
 
 ---
 
 ## Environment Variables
 
-All variables are validated at startup by `server/src/config/env.js`. See `.env.example` and the table in `PRD.md` section 4. The most important ones:
+All variables are validated at startup by `server/src/config/env.js` (Zod). `.env.example` lists every supported key. Do not commit `.env`.
+
+### Core
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `4000` | HTTP port |
-| `MONGODB_URI` | `mongodb://localhost:27017/tomato_live?replicaSet=rs0` | Replica-set Mongo URI |
-| `REDIS_URL` | `redis://localhost:6379` | Redis URL (`noeviction` required for BullMQ) |
-| `JWT_SECRET` | (required, min 16 chars) | HS256 signing secret |
-| `ENABLE_EVAL_ACTORS` | `false` | Enables public `POST /api/eval/actors` |
-| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | Webhook HMAC secret |
-| `OFFER_TIMEOUT_SECONDS` | `30` | Offer expiry / timeout job delay |
-| `RIDER_OFFLINE_SECONDS` | `60` | Heartbeat staleness threshold |
-| `DISPATCH_RADII_KM` | `2,4,8,15` | GEOSEARCH radii |
-| `DISPATCH_MAX_RETRIES` | `10` | No-rider retry cap (2s/4s/6s backoff) |
-| `RUN_API` / `RUN_WORKERS` | `true` / `true` | Process role |
-| `QUEUE_PREFIX` | `tomato` | Queue/rate-limit namespace |
-| `LLM_API_KEY` | empty | Enables OpenAI-compatible AI support; empty = deterministic |
-| `LLM_API_BASE_URL` / `LLM_MODEL` | Groq defaults | OpenAI-compatible endpoint + model |
+| `NODE_ENV` | `development` | Runtime mode |
+| `MONGODB_URI` | `mongodb://localhost:27017/tomato_live?replicaSet=rs0` | MongoDB replica-set URI |
+| `REDIS_URL` | `redis://localhost:6379` | Redis URL |
+| `JWT_SECRET` | generated by `local:up` into `.env` | HS256 signing secret (min 16 chars; use 32+ random chars) |
+| `JWT_EXPIRES_IN` | `24h` | Token lifetime |
+| `ENABLE_EVAL_ACTORS` | `false` (`.env.example` sets `true`) | Enables `/api/eval/actors` and `/api/web/demo/pay/:id` |
+| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for payment webhooks (change in production) |
+| `WEBHOOK_TOLERANCE_SECONDS` | `300` | Allowed signature timestamp skew |
 
----
+### Dispatch, pricing & batching
 
-## Scripts
-
-| Command | Description |
-|---|---|
-| `npm start` | Start API + SSE + BullMQ workers |
-| `npm run dev` | Start with `node --watch` |
-| `npm run worker` | Worker-only process (`RUN_API=false`) |
-| `npm run local:up` | Start local Redis + MongoDB replica set without Docker (creates `.env` if missing) |
-| `npm run local:status` | Print Redis / MongoDB / API health; exits 1 when services are down |
-| `npm run local:down` | Stop only the services started by `npm run local:up` |
-| `npm run local:dev` | Run `local:up`, then start the server with `node --watch` |
-| `npm test` | Full Vitest suite (10 files / 85 tests, sequential isolated DBs) |
-| `npm run test:race` | Dispatch race suite only (`m4_dispatch_races`) |
-| `npm run lint` | ESLint over the repo |
-| `npm run simulate -- [flags]` | Run the real-HTTP load simulator |
-| `npm run build` | Install client deps if needed + build the website into `client/dist` |
-| `npm run client:dev` | Vite dev server for the website on `:5173` (proxies API to `:4000`) |
-| `npm run client:install` / `client:build` | Install / build only the React client under `client/` |
-
----
-
-## API Quick Reference
-
-Base URL: `http://localhost:4000`. Full schemas and examples are served at `/docs` and `/docs/openapi.json`.
-
-| Method & Path | Auth | Summary |
+| Variable | Default | Purpose |
 |---|---|---|
-| `GET /healthz` | public | `{status,mongo,redis,workers}` |
-| `GET /` | public | Built website (`client/dist/index.html`) when present, else `302 /docs` |
-| `GET /demo` | public | Website SPA route: interactive live demo |
-| `GET /docs`, `GET /docs/openapi.json` | public | Swagger UI (200) and OpenAPI 3.1 JSON |
-| `POST /api/auth/register` | public, rate-limited | Create user; returns `{user:{id,role,email}, token}` |
-| `POST /api/auth/login` | public, rate-limited | Returns `{user, token}` |
-| `POST /api/eval/actors` | public only if `ENABLE_EVAL_ACTORS=true` | Seed `{riders,restaurants,customers}` + `{near, rider_capacity}`; else 404 `NOT_FOUND` |
-| `POST /api/orders` | customer/admin + `Idempotency-Key` | Create order (201), replay (200 + `X-Idempotent-Replay: true`), conflict (409) |
-| `GET /api/orders/:id` | owner customer / assigned rider / restaurant owner / admin | Order view with `events`, `eta_seconds`, `eta_iso`, `rider_location`, `batch_group_id` |
-| `POST /api/orders/:id/status` | role-scoped | `{status, reason?}` FSM transition |
-| `GET /api/orders/:id/track` | Bearer or `?token=` | SSE: `snapshot`, then `status`/`location`/`eta`/`assignment` events + keepalive |
-| `POST /api/riders/:id/location` | matching rider/admin | 5 s location ping; Redis pipeline only |
-| `GET /api/riders/:id/offers` | matching rider/admin | PENDING, unexpired offers `{offers:[...]}` |
-| `POST /api/riders/:id/offers/:offerId/accept` | matching rider/admin | Atomic accept; 409 on capacity/taken/offline; 410 `OFFER_EXPIRED` |
-| `POST /api/payments/webhook` | public + `X-Signature` | HMAC-verified, idempotent payment success -> PAID + ACCEPTED |
-| `POST /api/web/demo/pay/:id` | owner customer/admin; only if `ENABLE_EVAL_ACTORS=true` | Website demo helper: signs + runs a real `evt_demo_<orderId>` payment webhook server-side (idempotent). Not part of the 13 evaluator OpenAPI paths. |
-| `POST /api/support/ask` | owning customer/admin | Grounded answer with exactly 7 keys |
+| `OFFER_TIMEOUT_SECONDS` | `30` | Offer expiry and timeout job delay |
+| `RIDER_OFFLINE_SECONDS` | `60` | Heartbeat staleness threshold |
+| `DISPATCH_RADII_KM` | `2,4,8,15` | GEOSEARCH radii ascending (surge starts at the 2nd radius) |
+| `DISPATCH_MAX_RETRIES` | `10` | No-rider retry cap; delay `min((attempt+1)*2000, 6000)` ms |
+| `DELIVERY_FEE` | `2.99` | Flat fee added after surge |
+| `BASE_SPEED_KMH` | `25` | Default rider speed for ETA |
+| `DEFAULT_RIDER_CAPACITY` | `2` | Capacity when a rider registers without `capacity` |
+| `BATCH_RESTAURANT_RADIUS_KM` | `1.0` | B1 max restaurant-to-restaurant gap |
+| `BATCH_DETOUR_KM` | `2.0` | B1 max dropoff-to-dropoff detour |
+| `SURGE_MAX_MULTIPLIER` | `2.0` | B2 cap (range 1.0–2.0) |
 
-### Order state machine
+### Intervals, SSE & tracking
 
-| From | To | Allowed roles | Notes |
-|---|---|---|---|
-| `PLACED` | `ACCEPTED` | restaurant, admin | Requires `payment_status = PAID`, else 409 `PAYMENT_REQUIRED` |
-| `PLACED` | `CANCELLED` | customer, restaurant, admin | |
-| `ACCEPTED` | `READY` | restaurant, admin | Enqueues async dispatch job, returns immediately |
-| `ACCEPTED` | `CANCELLED` | customer, restaurant, admin | Cancels PENDING offers |
-| `READY` | `PICKED_UP` | assigned rider, admin | 409 `NO_RIDER_ASSIGNED` if unassigned |
-| `READY` | `CANCELLED` | restaurant, admin | Releases rider, cancels PENDING offers, removes timeout jobs |
-| `PICKED_UP` | `DELIVERED` | assigned rider, admin | Decrements `activeOrderCount` once, releases assignment |
-| `PICKED_UP` | `CANCELLED` | admin only | Releases rider/capacity |
-| `DELIVERED` / `CANCELLED` | any | none | 409 `INVALID_STATE_TRANSITION` |
+| Variable | Default | Purpose |
+|---|---|---|
+| `SURGE_CALC_INTERVAL_MS` | `10000` | B2 recalculation period |
+| `LOC_FLUSH_INTERVAL_MS` | `10000` | Location flusher scheduler period |
+| `OFFLINE_SWEEP_INTERVAL_MS` | `10000` | Offline sweeper scheduler period |
+| `SSE_KEEPALIVE_MS` | `15000` | SSE `: keepalive` comment interval |
+| `SSE_LOCATION_THROTTLE_MS` | `2000` | Max one location/eta SSE broadcast per order per window |
+| `TRACK_ETA_TRAFFIC_THRESHOLD_SECONDS` | `900` | Delay classifier threshold for `TRAFFIC_OR_DISTANCE` |
 
-### Error envelope
+### Rate limits & processes
 
-```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Request validation failed",
-    "details": [{ "path": "items", "message": "..." }],
-    "request_id": "8c9d0f5e-..."
-  }
-}
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `RATE_LIMIT_ENABLED` | `true` | Master switch for sliding-window limits |
+| `RATE_LIMIT_ORDERS_PER_MIN` | `60` | Per customer (or admin) order creation limit |
+| `RATE_LIMIT_SUPPORT_PER_MIN` | `10` | Per user support question limit |
+| `RATE_LIMIT_AUTH_PER_MIN` | `20` | Per IP auth register/login bucket limit |
+| `RATE_LIMIT_LOCATION_PER_MIN` | `300` | Per rider location ping limit |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding-window size |
+| `RUN_API` | `true` | Set `false` for worker-only process (`npm run worker`) |
+| `RUN_WORKERS` | `true` | Set `false` for API-only process |
+| `QUEUE_PREFIX` | `tomato` | Namespace prefix for BullMQ queues, rate-limit keys and schedulers |
 
-`X-Request-Id` on the response always matches `error.request_id`.
+### AI support
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LLM_API_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible base URL |
+| `LLM_API_KEY` | empty | Empty -> deterministic tool-only support; set -> tool-calling LLM with grounding fallback |
+| `LLM_MODEL` | `openai/gpt-oss-20b` | Model name |
+| `LLM_TIMEOUT_MS` | `8000` | Per-request LLM timeout |
+
+`APP_NAME` is listed in `.env.example` for deployment metadata and is not parsed by the runtime.
 
 ---
 
-## Payments Webhook Signing
+## End-to-End Process Workflows
 
-`POST /api/payments/webhook` is mounted with `express.raw` before the JSON parser. The signature header is:
+### Actors: accounts, JWT auth and eval seeding
 
+**Registration and login**
+
+- `POST /api/auth/register` (per-IP auth rate limit, `20/min` default): body `{ email, password, role, name?, capacity? }`.
+  - `role` is one of `customer | restaurant | rider | admin`; `email` is trimmed/lowercased; `password` must be 6–200 chars; rider `capacity` is 1–20 (defaults to `DEFAULT_RIDER_CAPACITY=2`).
+  - Passwords are hashed with bcrypt (cost 10) and never returned. Duplicate email -> `409 EMAIL_ALREADY_EXISTS` (pre-check plus unique-index race safety).
+  - Returns `201 { user: { id, role, email }, token }`. New users start offline with `activeOrderCount = 0`; riders become dispatchable only after a location ping or eval seeding.
+- `POST /api/auth/login`: body `{ email, password }` -> `200 { user, token }`, or `401 INVALID_CREDENTIALS` (same response for unknown email and wrong password). Login and register share the per-IP auth limit.
+- **JWTs:** HS256 signed with `JWT_SECRET`, lifetime `JWT_EXPIRES_IN` (`24h` default), claims `sub` (user id), `role`, `iat`, `exp`.
+  - Authenticated HTTP calls send `Authorization: Bearer <token>`; SSE (`/api/orders/:id/track`) also accepts `?token=<jwt>` because browser `EventSource` cannot set headers.
+  - Missing token -> `401 UNAUTHORIZED`; malformed/expired token or deleted user -> `401 INVALID_TOKEN`. `authenticate` reloads the user from MongoDB on every request so role/capacity/online state are never stale.
+  - Wrong role -> `403 FORBIDDEN`; ownership rules apply on top (order owner/assigned rider/restaurant owner/admin).
+
+**Eval actor seeding (`POST /api/eval/actors`)**
+
+- Available only when `ENABLE_EVAL_ACTORS=true`; otherwise the route returns the canonical `404 NOT_FOUND` envelope before validation.
+- Body (all optional): `{ riders: 1, restaurants: 1, customers: 1, near: { lat, lng }, rider_capacity }`; bounds: riders 0–500, restaurants 0–200, customers 0–1000, rider capacity 1–20; `near` defaults to `{ lat: 12.9716, lng: 77.5946 }`.
+- Riders are inserted online in MongoDB (`isOnline = true`, `activeOrderCount = 0`) and hot-indexed in Redis in one pipeline: `GEOADD riders:geo`, `HSET rider:meta:<id>`, `ZADD riders:last_seen`, `SADD riders:online`, `SADD riders:dirty`. Each rider/restaurant is jittered 50–400 m around `near`.
+- Restaurants get the default menu (Margherita Pizza 299, Garlic Bread 149, Tomato Pasta 249, Coke 60) and a restaurant-owner user; customers are plain customer users.
+- Response `201`:
+  - `riders: [{ id, token, capacity }]`
+  - `restaurants: [{ id, token }]` (`id` is the Restaurant document id; `token` belongs to its owner)
+  - `customers: [{ id, token }]`
+
+### 1. Happy path: order to delivery
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Customer
+    participant API as Express API
+    participant M as MongoDB (replica set)
+    participant R as Redis / BullMQ
+    participant W as Workers
+    participant K as Restaurant
+    participant D as Rider
+    participant S as SSE stream
+
+    C->>API: POST /api/orders (Idempotency-Key + items)
+    API->>R: read surge:zone:<geohash5>
+    API->>M: transaction: PLACED / PENDING + IdempotencyKey + ORDER_PLACED
+    API-->>C: 201 order view (server totals)
+
+    C->>API: POST /api/payments/webhook (X-Signature)
+    API->>M: transaction: PAID + PLACED->ACCEPTED + PAYMENT_RECEIVED
+    API->>R: enqueue bounded dispatch job
+    API-->>S: status / payment events
+
+    K->>API: POST /api/orders/:id/status READY
+    API->>M: transaction: ACCEPTED->READY
+    API->>R: enqueue dispatch job (async)
+    R->>W: dispatch job
+    W->>R: GEOSEARCH candidates
+    W->>M: create PENDING Offer (expires in 30s) + OFFER_CREATED
+    W->>R: enqueue offer-timeout job
+    W-->>S: offer_created
+
+    D->>API: GET /api/riders/:id/offers
+    D->>API: POST /api/riders/:id/offers/:offerId/accept
+    API->>M: transaction: assign rider, activeOrderCount++, ACTIVE assignment
+    API-->>S: assignment + status
+
+    D->>API: POST /api/riders/:id/location (every 5s)
+    API->>R: pipeline GEOADD + HSET + ZADD + SADD
+    API-->>S: throttled location / eta events
+
+    D->>API: POST /api/orders/:id/status PICKED_UP
+    API->>M: transaction: READY->PICKED_UP
+    D->>API: POST /api/orders/:id/status DELIVERED
+    API->>M: transaction: PICKED_UP->DELIVERED, release capacity
+    API-->>S: status events (eta 0)
 ```
-X-Signature: t=<unix_seconds>,v1=<hex hmac-sha256(secret, "<t>.<exact raw body>")>
-```
 
-Example payload + signing (Node):
+### 2. Order creation, pricing & idempotency
+
+- **Who:** authenticated `customer` or `admin`; header `Idempotency-Key` is required.
+- **Body:** `restaurant_id`, `items: [{ name, price?, qty }]`, `dropoff: { lat, lng }` (or `delivery_address: { lat, lng }` / address object).
+- **Item pricing:** if `price` is omitted, the price is taken from the restaurant menu (or the built-in fallback menu). Prices are `>= 0`, `qty >= 1`.
+- **Totals (always server-side):**
+  - `subtotal = round2(sum(price * qty))`
+  - `surge_multiplier = surge:zone:<geohash5(restaurant)>` clamped to `1.0–2.0` (default `1.0`)
+  - `delivery_fee = round2(DELIVERY_FEE)` (`2.99`)
+  - `total = round2(subtotal * surge_multiplier + delivery_fee)`
+- **Idempotency:** the `(userId, key)` record stores a hash of the request payload and the created order id.
+  - Same key + same payload -> `200` replay of the order view with `X-Idempotent-Replay: true`.
+  - Same key + different payload -> `409 IDEMPOTENCY_CONFLICT`.
+  - Concurrent identical requests -> exactly one order is created; the other waits and replays.
+- **Atomic persistence:** order + `ORDER_PLACED` event + idempotency reservation are written in one MongoDB transaction.
+
+### 3. Payment webhook & `PLACED -> ACCEPTED`
+
+- `POST /api/payments/webhook` is public but must carry `X-Signature: t=<unix_seconds>,v1=<hex>` where `v1 = HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "${t}.${exactRawBody}")` using the **exact raw request bytes**.
+- Checks in order: raw body capture (before JSON parser) -> timestamp tolerance (`WEBHOOK_TOLERANCE_SECONDS`, default 300 s) -> HMAC signature (`401 INVALID_SIGNATURE` / `401 WEBHOOK_TIMESTAMP_EXPIRED`) -> JSON/schema validation -> order exists -> event type `payment.succeeded` -> amount matches `order.total` within `0.01` (`400 AMOUNT_MISMATCH`) -> idempotency via unique `ProcessedWebhookEvent(eventId)`.
+- **Success transaction:** set `payment_status = PAID` + `paid_at`, record a payment event, transition `PLACED -> ACCEPTED` (if still `PLACED`), enqueue a dispatch job.
+- **Duplicate event id (or already-paid order):** `200 { received: true, duplicate: true }` with no further state change.
+- **Response:** `200 { received: true, duplicate: false, event_id, order_id, status, payment_status: "PAID" }`.
+- An already-paid order that has advanced (`READY` / `PICKED_UP` / `DELIVERED`) never regresses on a settled webhook replay.
+- The website helper `POST /api/web/demo/pay/:id` builds and signs a deterministic `evt_demo_<orderId>` payload server-side and sends it through this same pipeline.
+
+**Signing example (Node):**
 
 ```js
 import crypto from 'node:crypto';
@@ -353,7 +522,7 @@ const secret = process.env.PAYMENT_WEBHOOK_SECRET; // whsec_aiopen_r2_test by de
 const rawBody = JSON.stringify({
   id: 'evt_demo_1',
   type: 'payment.succeeded',
-  data: { order_id: '<order id>', amount: 301.99 },
+  data: { order_id: '<order id>', amount: 301.99 }, // must equal order.total
 });
 const t = Math.floor(Date.now() / 1000);
 const v1 = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
@@ -368,23 +537,71 @@ await fetch('http://localhost:4000/api/payments/webhook', {
 });
 ```
 
-The `amount` must match the order's `total` within 0.01, otherwise `400 AMOUNT_MISMATCH`. Duplicate event ids return `200 {"received":true,"duplicate":true}` without state changes. Signatures older/newer than `WEBHOOK_TOLERANCE_SECONDS` (300 s) return `401 WEBHOOK_TIMESTAMP_EXPIRED`.
+### 4. Async dispatch, offers & atomic acceptance
 
----
+1. `ACCEPTED -> READY` (restaurant/admin) only transitions state and enqueues a BullMQ `dispatch` job — HTTP handlers never run matching logic synchronously.
+2. The dispatch worker takes `lock:dispatch:<orderId>` (5 s TTL Lua release) so concurrent attempts do not double-offer.
+3. **Candidate search:** `GEOSEARCH riders:geo FROMLONLAT <restaurant> BYRADIUS <r> km ASC WITHDIST COUNT 50` across `DISPATCH_RADII_KM` `[2, 4, 8, 15]`; under surge (`> 1.05`) it skips the smallest radius (`[4, 8, 15]`). Only online, non-excluded, non-offline riders with `activeOrderCount < capacity` are eligible.
+4. **Selection:** prefers a B1-batchable rider (`activeOrderCount === 1`, capacity `>= 2`, active restaurant within 1 km, dropoff detour within 2 km), then the nearest free rider (`activeOrderCount === 0`), preferring riders without a live pending offer; riders already holding a pending offer remain fallback.
+5. Creates exactly one `PENDING` offer (`unique partial index: one PENDING offer per order`) with `expiresAt = now + OFFER_TIMEOUT_SECONDS` (30 s), enqueues an `offer-timeout` job at `expiresAt`, records `OFFER_CREATED`, publishes `offer_created` to SSE, and notifies the rider.
+6. **No rider found:** records a `NO_RIDER_AVAILABLE` diagnostic event, publishes `dispatch_retry`; while `attempt < DISPATCH_MAX_RETRIES` (10), enqueues the next attempt with delay `min((attempt + 1) * 2000, 6000)` ms -> 2 s, 4 s, 6 s, 6 s, ...; then stops.
+7. **Offer timeout:** the `offer-timeout` worker marks the offer `EXPIRED`, excludes the rider for that order, records `OFFER_EXPIRED` (`RIDER_OFFLINE` if due to offline sweep) and re-dispatches.
+8. **Accepting an offer** (`POST /api/riders/:id/offers/:offerId/accept`): atomic MongoDB transaction, re-reading `Offer`/`Order` and recomputing `now`: flips Offer `PENDING -> ACCEPTED` only if unexpired; assigns the order only if `assignedRiderId == null`; increments the rider's `activeOrderCount` only if online and below capacity; inserts a unique `ACTIVE` `DispatchAssignment`; for B1 links both orders with a shared `batch_group_id`; records events; publishes SSE `assignment`/`batch_updated`.
+   - Past `expiresAt` (even before the timeout job runs) -> `410 OFFER_EXPIRED`.
+   - Rider offline -> `409 RIDER_OFFLINE`; capacity -> `409 RIDER_AT_CAPACITY`; offer already handled -> `409 OFFER_ALREADY_HANDLED`.
+9. **Job options:** BullMQ connection always sets `maxRetriesPerRequest: null`; queues set bounded `removeOnComplete` / `removeOnFail` retention so Redis never grows unbounded.
 
-## Live Tracking (SSE)
+### 5. Order state machine (FSM)
+
+| From | To | Allowed actor | Preconditions / side effects |
+|---|---|---|---|
+| `PLACED` | `ACCEPTED` | restaurant owner / admin | Requires `payment_status = PAID`, else `409 PAYMENT_REQUIRED`; enqueues dispatch asynchronously |
+| `PLACED` | `CANCELLED` | customer / restaurant / admin | Sets `cancel_reason`, publishes status |
+| `ACCEPTED` | `READY` | restaurant owner / admin | Enqueues one BullMQ dispatch job (never matches synchronously) |
+| `ACCEPTED` | `CANCELLED` | customer / restaurant / admin | Cancels pending offers and timeout jobs |
+| `READY` | `PICKED_UP` | assigned rider / admin | `409 NO_RIDER_ASSIGNED` if unassigned |
+| `READY` | `CANCELLED` | restaurant owner / admin | Releases rider/capacity, cancels pending offers and timeout jobs |
+| `PICKED_UP` | `DELIVERED` | assigned rider / admin | Decrements `activeOrderCount` exactly once, marks assignment `COMPLETED`, `eta_seconds = 0` |
+| `PICKED_UP` | `CANCELLED` | admin only | Releases rider/capacity |
+| `DELIVERED` / `CANCELLED` | any | none | Terminal: `409 INVALID_STATE_TRANSITION` |
+
+### 6. Rider location hot path, flusher & offline sweeper
+
+**Per ping (`POST /api/riders/:id/location`)** — matching rider or admin only, rate-limited, validated `{ lat, lng, heading?, speed_kmh? }`:
+
+1. One Redis pipeline per ping: `GEOADD riders:geo`, `HSET rider:meta:<id>`, `ZADD riders:last_seen <now>`, `SADD riders:dirty`, `SADD riders:online`.
+2. **No MongoDB write** on the per-ping hot path.
+3. SSE `location` / `eta` broadcast for orders assigned to this rider is throttled per order (`SSE_LOCATION_THROTTLE_MS`, default 2 s).
+
+**Repeatable maintenance schedulers** (BullMQ job schedulers, all in-process workers):
+
+| Scheduler | Interval | What it does |
+|---|---|---|
+| `loc-flusher` | `LOC_FLUSH_INTERVAL_MS` (10 s) | `SPOP` dirty riders in batches (up to 500 × 5), one unordered `bulkWrite` updating `User.lastLocation` and inserting `RiderLocationLog` rows; `RiderLocationLog` has a 7-day TTL index (`expireAfterSeconds = 604800`) |
+| `offline-sweeper` | `OFFLINE_SWEEP_INTERVAL_MS` (10 s) | Evicts riders whose `riders:last_seen < now - RIDER_OFFLINE_SECONDS` via a Lua guard (never races a fresh ping): removes last_seen/geo/online/meta, sets Mongo `isOnline = false`, expires their PENDING offers, re-dispatches pending orders, records `RIDER_OFFLINE`, notifies tracking streams of already-assigned orders |
+| `surge-calc` | `SURGE_CALC_INTERVAL_MS` (10 s) | B2 demand/supply per `geohash5` cell; writes `surge:zone:<geohash5>` with TTL 120 s; multiplier clamped `1.0–2.0` |
+
+**ETA formula** (`computeEta`):
+
+- Terminal (`DELIVERED` / `CANCELLED`): `eta_seconds = 0`, `eta_iso = null`, `distance_km = 0`.
+- Pre-pickup (`status !== PICKED_UP`): `totalKm = haversine(rider -> restaurant) [if located] + haversine(restaurant -> dropoff)` plus a 120 s prep buffer.
+- Post-pickup (`PICKED_UP`): `totalKm = haversine(rider -> dropoff)` (fallback restaurant -> dropoff if no rider location).
+- Speed: rider rolling `speed_kmh` if `> 3`, else `BASE_SPEED_KMH` (25), clamped `[10, 45]`.
+- `eta_seconds = max(0, round(totalKm / speed * 3600) + (prePickup ? 120 : 0))`; `eta_iso = now + eta_seconds` (or `null` when terminal).
+
+### 7. Live tracking via SSE
 
 ```bash
 # Bearer header
 curl -N -H "Authorization: Bearer $TOKEN" http://localhost:4000/api/orders/$ORDER_ID/track
 
-# Or query token (for browser EventSource)
+# Query token (for browser EventSource)
 curl -N "http://localhost:4000/api/orders/$ORDER_ID/track?token=$TOKEN"
 ```
 
 Stream frames:
 
-```
+```text
 id: 1
 event: snapshot
 data: {"id":"...","status":"READY","eta_seconds":312,"rider_location":{...},"events":[...]}
@@ -408,34 +625,255 @@ data: {"order_id":"...","status":"PICKED_UP",...}
 : keepalive
 ```
 
+- Authentication: `Authorization: Bearer <jwt>` or `?token=<jwt>`; ownership rules match `GET /api/orders/:id` (owner customer, assigned rider, restaurant owner, admin).
+- Lifecycle/push events can also include `offer_created`, `offer_expired`, `offer_cancelled`, `dispatch_retry`, `rider_offline`, `batch_updated`.
 - Event `id:` values are monotonically increasing per connection.
-- Location/eta fan-out is throttled to at most one broadcast per `SSE_LOCATION_THROTTLE_MS` (2 s default) per order.
-- Keepalive comments are sent every `SSE_KEEPALIVE_MS` (15 s default).
-- Closing the connection unsubscribes and cleans up all Redis/timer resources.
+- Keepalive comments every `SSE_KEEPALIVE_MS` (15 s); closing the connection unsubscribes and cleans up all Redis/timer resources (zero leaks).
+- Fan-out uses Redis Pub/Sub channel `order:track:<orderId>`.
+
+### 8. Grounded AI support
+
+`POST /api/support/ask` — authenticated owning customer or admin (other customers and non-customer/non-admin roles -> `403 FORBIDDEN`); rate-limited per user.
+
+Request: `{ order_id, question }` (`question` 1–1000 chars).
+
+Response `200` with **exactly 7 keys**:
+
+```json
+{
+  "answer": "string",
+  "order_id": "...",
+  "status": "PLACED|ACCEPTED|READY|PICKED_UP|DELIVERED|CANCELLED",
+  "delay_reason": "ON_TIME|PAYMENT_PENDING|RESTAURANT_PREP_DELAY|NO_RIDER_AVAILABLE|RIDER_OFFLINE|TRAFFIC_OR_DISTANCE|CANCELLED",
+  "eta_seconds": 0,
+  "tool_calls_used": ["get_order_status", "get_order_events", "get_rider_eta", "classify_delay_reason"],
+  "grounded": true
+}
+```
+
+**Deterministic tools (single source of truth):**
+
+| Tool | Reads |
+|---|---|
+| `get_order_status(order_id)` | status, payment status, totals, batch/assignment summary |
+| `get_order_events(order_id)` | audit trail from `OrderEvent` |
+| `get_rider_eta(order_id)` | dynamic `computeEta` + rider location/offline state |
+| `classify_delay_reason(order_id)` | maps live state to one of the 7 delay reasons |
+
+**Optional LLM layer:** when `LLM_API_KEY` is set, an OpenAI-compatible tool-calling loop (max 4 rounds, timeout `LLM_TIMEOUT_MS`) answers using those tools. A post-validation grounding guardrail rejects any known status enum mentioned in the answer that differs from the live DB status; upstream errors, timeouts or ungrounded output fall back to the deterministic answer. With `LLM_API_KEY` empty (default) the deterministic answer is always returned.
+
+### 9. Bonus workflows
+
+**B1 — Route batching**
+
+- A second order can batch onto a rider with `activeOrderCount === 1`, rider `capacity >= 2`, active restaurant within `BATCH_RESTAURANT_RADIUS_KM` (1.0 km) of the new restaurant, and dropoff-to-dropoff detour within `BATCH_DETOUR_KM` (2.0 km).
+- The offer carries `batched: true`; on accept both orders share a `batch_group_id`; response `batched: true`; events `ORDER_BATCHED` and SSE `batch_updated` are emitted.
+- Orders outside either threshold are offered as non-batched (`batched: false`, `batch_group_id: null`).
+- `PICKED_UP` dissolves the batch for future batching decisions (existing `batch_group_id` stays as audit data).
+
+**B2 — Demand/supply surge + widened dispatch radius**
+
+- `computeSurge` groups active orders (`PLACED`, `ACCEPTED`, `READY`, `PICKED_UP`) by `geohash5(restaurant)` for demand and fresh-heartbeat online riders by `geohash5(rider location)` for supply.
+- `multiplier = clamp(1 + (demand / max(supply, 1) - 1) * 0.25, 1.0, SURGE_MAX_MULTIPLIER)`, stored in `surge:zone:<geohash5>` for 120 s.
+- New orders read the restaurant zone's multiplier for totals; dispatch with surge `> 1.05` skips the smallest radius and searches wider radii immediately.
+
+**B3 — Redis sliding-window rate limits**
+
+- Lua script over a ZSET log per bucket: `ZREMRANGEBYSCORE` -> `ZCARD` -> allow and `ZADD` + `PEXPIRE`, atomically returning allowed/remaining/retry-after.
+- Every response includes `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`; blocked requests get `429 RATE_LIMITED`, `Retry-After`, and `details: { retry_after_seconds }`.
+- Buckets: auth register/login per IP (`20/min`), orders per user (`60/min`), support per user (`10/min`), rider location per rider (`300/min`). Rejected requests are not counted; key prefix includes `QUEUE_PREFIX` so test apps are isolated. The limiter **fails open** if Redis errors so it never takes the API down.
+
+### 10. Canonical error envelope
+
+Every non-2xx JSON response:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [{ "path": "items", "message": "..." }],
+    "request_id": "8c9d0f5e-..."
+  }
+}
+```
+
+`X-Request-Id` on the response always matches `error.request_id` (a caller-provided `X-Request-Id` is honored).
+
+| Status | Example codes |
+|---|---|
+| 400 | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_ID`, `IDEMPOTENCY_KEY_REQUIRED`, `AMOUNT_MISMATCH` |
+| 401 | `UNAUTHORIZED`, `INVALID_TOKEN`, `INVALID_CREDENTIALS`, `INVALID_SIGNATURE`, `WEBHOOK_TIMESTAMP_EXPIRED` |
+| 403 | `FORBIDDEN` |
+| 404 | `NOT_FOUND`, `ORDER_NOT_FOUND`, `RESTAURANT_NOT_FOUND` |
+| 409 | `EMAIL_ALREADY_EXISTS`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_REQUIRED`, `INVALID_STATE_TRANSITION`, `NO_RIDER_ASSIGNED`, `RIDER_AT_CAPACITY`, `RIDER_OFFLINE`, `OFFER_ALREADY_HANDLED`, `ORDER_NOT_PAYABLE` |
+| 410 | `OFFER_EXPIRED` |
+| 429 | `RATE_LIMITED` (+ `Retry-After`) |
+| 500 | `INTERNAL_ERROR` |
 
 ---
 
-## Load Simulator (CP-10 / G2)
+## API Reference
 
-The simulator drives a **running** server over real HTTP - no direct DB access. It seeds actors via `/api/eval/actors`, creates and pays orders, accepts offers concurrently (including deliberate capacity races), pings rider locations, advances orders to delivered, and audits server state via `GET /api/orders/:id`.
+Base URL: `http://localhost:4000`. Full schemas and examples: `/docs` and `/docs/openapi.json`. The OpenAPI path list is **exactly 13 paths** (kept immutable for the evaluator contract); the website helper below is intentionally described only in README/PRD.
 
-### Prerequisites
-- Server running with `ENABLE_EVAL_ACTORS=true`.
-- Simulator and server share `PAYMENT_WEBHOOK_SECRET` (simulator reads `.env` via `dotenv/config`; override with `--webhook-secret` or env).
+| Method & Path | Auth | Summary |
+|---|---|---|
+| `GET /healthz` | public | `{status, mongo, redis, workers}` |
+| `GET /docs` | public | Swagger UI (`200 text/html`, no redirect) |
+| `GET /docs/openapi.json` | public | OpenAPI 3.1 JSON (13 paths, resolvable `$ref`s) |
+| `POST /api/auth/register` | public, rate-limited | Create user (`customer`/`restaurant`/`rider`/`admin`) -> `201 {user:{id,role,email}, token}` |
+| `POST /api/auth/login` | public, rate-limited | `200 {user, token}` or `401 INVALID_CREDENTIALS` |
+| `POST /api/eval/actors` | public only if `ENABLE_EVAL_ACTORS=true` | Seed `{riders, restaurants, customers, near, rider_capacity}`; returns `{riders, restaurants, customers}` with `{id, token}`; eval-disabled -> `404 NOT_FOUND` |
+| `POST /api/orders` | customer/admin + `Idempotency-Key` | Create order (`201`), replay (`200` + `X-Idempotent-Replay: true`), conflict (`409`) |
+| `GET /api/orders/:id` | owner customer / assigned rider / restaurant owner / admin | Order view with `events`, `eta_seconds`, `eta_iso`, `rider_location`, `batch_group_id` |
+| `POST /api/orders/:id/status` | role-scoped | `{status, reason?}` FSM transition |
+| `GET /api/orders/:id/track` | Bearer or `?token=` | SSE: `snapshot`, then `status` / `location` / `eta` / `assignment` events + keepalive |
+| `POST /api/riders/:id/location` | matching rider / admin | `{lat, lng, heading?, speed_kmh?}` -> `200 {ok:true}`; Redis pipeline only |
+| `GET /api/riders/:id/offers` | matching rider / admin | `200 {offers:[{offer_id, order_id, expires_at, distance_km, batched}]}` (PENDING + unexpired) |
+| `POST /api/riders/:id/offers/:offerId/accept` | matching rider / admin | Atomic accept; `409` capacity/taken/offline; `410 OFFER_EXPIRED` |
+| `POST /api/payments/webhook` | public + `X-Signature` | HMAC-verified idempotent payment success -> `PAID` + `ACCEPTED` |
+| `POST /api/support/ask` | owning customer / admin | Grounded answer with exactly 7 keys |
+| `POST /api/web/demo/pay/:id` | owner customer/admin; only if `ENABLE_EVAL_ACTORS=true` | **Website helper (not in OpenAPI):** signs + runs a real `evt_demo_<orderId>` payment webhook server-side; `duplicate: true` for already-PAID orders; `409 ORDER_NOT_PAYABLE` for unpaid `CANCELLED`/`DELIVERED` |
+| `GET /`, `GET /demo` | public | Website SPA from `client/dist` (or `302 /docs` at `/` when unbuilt) |
 
-### Documented command
+**Order view keys:** `id` (top-level string), `customer_id`, `restaurant_id`, `status`, `payment_status`, `items`, `subtotal`, `delivery_fee`, `surge_multiplier`, `total`, `assigned_rider_id`, `assigned_at`, `batch_group_id`, `delivery_address`, `eta_seconds`, `eta_iso`, `distance_km`, `rider_location`, `dispatch_attempt`, `accepted_at`, `ready_at`, `picked_up_at`, `delivered_at`, `cancelled_at`, `paid_at`, `cancel_reason`, `events`, `created_at`, `updated_at`.
+
+**Default menu** (when a restaurant has no menu or item price is omitted): Margherita Pizza 299, Garlic Bread 149, Tomato Pasta 249, Coke 60.
+
+---
+
+## Testing & Verification
+
+### Golden rule: stop the dev server before running tests
+
+`npm test` boots isolated app runtimes (unique MongoDB database + unique BullMQ queue prefix per test file), **but the rider hot-path keys in local Redis are shared** (`riders:geo`, `riders:last_seen`, `riders:online`, `riders:dirty`, `surge:zone:*`). A running dev server or stray worker with active schedulers could sweep riders/flush locations during a test and cause timing flakes. Therefore:
+
+1. Make sure Redis + MongoDB replica set are up (`npm run local:up`).
+2. **Stop `npm start` / `npm run dev` / `npm run worker` / any stray Node server** in another terminal (`Ctrl+C`).
+3. Run lint and tests. Restart the server afterwards if you need the website.
+
+### Commands
+
+```bash
+# 1. Services (Redis + MongoDB replica set) must be reachable; no HTTP server needed
+npm run local:up
+npm run local:status   # shows Redis/Mongo/PRIMARY; API line is informational
+
+# 2. Stop any running API/worker process, then:
+npm run lint           # ESLint, exit 0 expected
+npm test               # full Vitest suite: 10 files, 85 tests
+```
+
+Expected tail of a clean run:
+
+```text
+ Test Files  10 passed (10)
+      Tests  85 passed (85)
+```
+
+Run a single suite or the race suite:
+
+```bash
+npx vitest run server/tests/m4_dispatch_races.test.js
+npm run test:race      # alias for m4_dispatch_races
+npx vitest run server/tests/web_demo.test.js
+```
+
+**How test isolation works** (`server/tests/helpers/app.js`):
+
+- Each test file calls `startTestApp({ name, config })`, which creates a unique database `tomato_test_<name>_<suffix>` and queue prefix `t-<name>-<suffix>`, then drops the database and closes its runtime on teardown.
+- Vitest runs files sequentially in a single fork (`fileParallelism: false`, `singleFork: true`) because all files share the local Redis instance.
+- Tests load `.env` via `dotenv/config`; override endpoints with `TEST_MONGODB_URI` / `TEST_REDIS_URL` if needed.
+- Maintenance intervals are pushed far into the future in most tests; dedicated tests drive the flusher/sweeper/schedulers deterministically (including a 300 ms scheduler test).
+- Config passed to `startTestApp` overrides defaults (e.g. `enableEvalActors: false` for disabled-gate tests).
+
+### Coverage map (10 files, 85 tests)
+
+| Suite | Tests | Covers | Checkpoint |
+|---|---|---|---|
+| `m1_auth_errors` | 12 | Register/login/JWT claims, duplicate email, validation, canonical error envelope, invalid ObjectIds, malformed JSON, request IDs, eval actors hook/gate | CP-1 (M1) |
+| `m2_state_idempotency` | 14 | Order creation/totals/menu fallback/surge, idempotent replay + concurrent idempotency, conflict, ownership, full FSM and role matrix, terminal immunity, capacity release, dynamic ETA in views | CP-2 (M2) |
+| `m3_locations_offline` | 5 | Hot-path Redis pipeline with no per-ping Mongo write, `bulkWrite` flusher + 7-day TTL index, offline sweeper + offer expiry/re-dispatch + `rider_offline` SSE, 300 ms maintenance scheduler | CP-3 (M3) |
+| `m4_dispatch_races` | 9 | Async dispatch enqueue, single PENDING offer + bounded timeout job, offer listing/ownership/expiry, atomic accept, concurrent accepts succeed once, capacity race, offline rider rejection, 410 past `expiresAt`, no duplicate re-dispatch, retry backoff up to max | CP-4 (M4) |
+| `m5_tracking_eta` | 6 | ETA formula pre/post pickup + speed clamp, SSE auth (Bearer/`?token=`) and errors, initial snapshot + keepalive, status/offer/assignment/location/eta events with monotonic ids, location throttle window, subscriber isolation + zero Redis subscription leaks | CP-5 (M5) |
+| `m6_payment_webhook` | 9 | Missing/malformed/bad signatures, timestamp tolerance, exact raw bytes (whitespace/multi-v1), atomic `PAID` + `PLACED -> ACCEPTED`, idempotent event id, concurrent duplicate delivery, amount mismatch without consuming event id, payload validation, settled replay never regresses state | CP-6 (M6) |
+| `m7_ai_support` | 8 | 4 tool definitions + 7 delay reasons, auth/ownership/validation, deterministic fallbacks (`PAYMENT_PENDING`, `CANCELLED`, `RESTAURANT_PREP_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_OFFLINE`, `TRAFFIC_OR_DISTANCE`, `ON_TIME`), optional OpenAI-compatible LLM tool loop + grounding guardrail + timeout/error fallback | CP-7 (M7) |
+| `bonus_features` | 7 | B1 batching accepted/denied thresholds, B2 surge per geohash5 + clamp + totals + widened radius, B3 sliding-window limits for auth register/login, orders, support and rider locations with headers and `Retry-After` | CP-8 (B1–B3) |
+| `web_demo` | 4 | Website payment helper: unauth/foreign/invalid id, server-signed webhook -> `PAID` + `ACCEPTED`, idempotent duplicate without extra events, cancelled -> `409 ORDER_NOT_PAYABLE`, unknown -> `404 ORDER_NOT_FOUND`, eval-disabled -> `404 NOT_FOUND` | Website addendum |
+| `eval_contract` | 11 | Black-box CP-0/CP-9 acceptance contract: `/healthz`, `/docs` + resolvable OpenAPI `$ref`s + exact 13 paths, root website 200 + `/demo` SPA fallback when built (else 302 `/docs`), eval actor shapes, order idempotency/shape, envelope/400s, webhook raw-byte HMAC, support 7-key shape, bounded jobs/offers, atomic accept + SSE monotonic ids + location + delivery, capacity race, cancellation matrix + terminal immutability, eval-disabled 404 | CP-0 / CP-9 |
+
+**Total: 12 + 14 + 5 + 9 + 6 + 9 + 8 + 7 + 4 + 11 = 85 tests.**
+
+### Live end-to-end smoke test (`npm run smoke`)
+
+With the server running (`npm start`) and `ENABLE_EVAL_ACTORS=true`, run in a second terminal:
+
+```bash
+npm run smoke
+# or against a deployed service:
+npm run smoke -- --url https://<your-service>.onrender.com
+# or: SMOKE_URL=https://<your-service>.onrender.com npm run smoke
+```
+
+`scripts/smoke.js` drives only the public HTTP API: register -> eval actors (1 restaurant + 4 riders) -> order -> support (`PAYMENT_PENDING`) -> demo pay -> duplicate pay -> support (`RESTAURANT_PREP_DELAY`) -> READY -> rider offer/accept -> SSE snapshot -> 5 location pings + `PICKED_UP` -> `DELIVERED` -> audit trail -> support (`ON_TIME`) -> idempotent payment replay on delivered order. It prints one `PASS`/`FAIL` line per check and exits `0` only when all **20 checks** pass (`SMOKE_RESULT=ALL_PASS`). Each run seeds its actors in a fresh random area (>= ~65 km from the eval default center), so stale online riders from earlier runs or the website demo cannot intercept its offer - repeated `npm run smoke` runs pass back-to-back.
+
+> Do not run `npm run smoke` or the simulator at the same time as `npm test`; both use the same local Redis hot keys.
+
+### Full verification sequence
+
+```bash
+# A. Clean static + automated verification (server stopped)
+npm ci
+npm run lint
+npm test
+
+# B. Build and start
+npm run build
+npm start          # leave running in terminal 1
+
+# C. Live checks (terminal 2)
+npm run local:status
+curl.exe http://localhost:4000/healthz
+curl.exe -I http://localhost:4000/docs
+curl.exe http://localhost:4000/docs/openapi.json
+npm run smoke
+
+# D. Optional load simulation against the running server
+npm run simulate -- --riders 100 --orders 300 --duration 120
+```
+
+### Verified local results (this repository)
+
+| Check | Result |
+|---|---|
+| `npm ci` / `npm run build` | exit 0; Vite 8 builds 34 modules into `client/dist` |
+| `npm run lint` | exit 0 (ESLint clean) |
+| `npm test` | exit 0 — **10 files / 85 tests passed** (sequential, ~80–120 s) |
+| `npm run smoke` | exit 0 — **20/20 checks PASS**, `SMOKE_RESULT=ALL_PASS` |
+| `GET /` / `GET /demo` | `200 text/html` built SPA (`<div id="root"></div>`) |
+| `GET /docs` / `GET /docs/openapi.json` | `200` Swagger UI; `200` OpenAPI 3.1 JSON with 13 paths |
+| `GET /healthz` | `200 {"status":"ok","mongo":"connected","redis":"ready","workers":true}` |
+| Unknown API route | `404` canonical envelope `NOT_FOUND` with `request_id` |
+| Simulator (100 riders / 300 orders / 120 s) | exit 0 — 300 delivered, 0 double assignments, 0 capacity breaches, 0 assignment mismatches, 0 errors |
+
+---
+
+## Load Simulator
+
+The simulator drives a **running** server over real HTTP (no direct DB access): seeds actors via `/api/eval/actors`, creates and pays orders, accepts offers concurrently (including deliberate capacity races), pings rider locations, advances orders to delivered, and audits server state via `GET /api/orders/:id`.
+
+**Prerequisites:** server running with `ENABLE_EVAL_ACTORS=true`, and simulator + server share `PAYMENT_WEBHOOK_SECRET` (simulator loads `.env` via `dotenv/config`; override with `--webhook-secret`).
 
 ```bash
 npm run simulate -- --riders 100 --orders 300 --duration 120
 ```
 
-Useful flags: `--url <base>` (default `http://127.0.0.1:4000`, or `$SIM_URL` / `$BASE_URL`), `--restaurants` (10), `--customers` (30), `--capacity` (2), `--webhook-secret`, `--poll-interval-ms` (600), `--location-interval-ms` (5000), `--pickup-delay-ms` (600), `--deliver-delay-ms` (900), `--drain-timeout-seconds` (45), `--near-lat`/`--near-lng` (paired; default = fresh random area >= ~65 km from the default eval center to avoid stale actors from prior runs), `--verbose`, `--help`.
+Useful flags: `--url <base>` (default `http://127.0.0.1:4000` or `$SIM_URL`/`$BASE_URL`), `--restaurants` (10), `--customers` (30), `--capacity` (2), `--webhook-secret`, `--poll-interval-ms` (600), `--location-interval-ms` (5000), `--pickup-delay-ms` (600), `--deliver-delay-ms` (900), `--drain-timeout-seconds` (45), `--near-lat`/`--near-lng` (paired; default is a fresh random area >= ~65 km from the default eval center to avoid stale actors from prior runs), `--verbose`, `--help`.
 
-### Verified result (local)
+**Verified local result:**
 
-```
-$ npm run simulate -- --riders 100 --orders 300 --duration 120
-...
+```json
 {
   "ok": true,
   "elapsed_seconds": 137.93,
@@ -464,46 +902,14 @@ Exit code is `0` only when `ok` is `true` (all orders delivered, zero double ass
 
 ---
 
-## Testing & Verification
+## Deploying to Render
+
+> Single Node Web Service + managed MongoDB replica set + managed Redis. Nothing is deployed automatically by the repository; follow these steps with your own Render/Atlas credentials.
+
+### 1. Push to GitHub (this repo)
 
 ```bash
-npm run lint        # ESLint, exit 0 expected
-npm test            # full Vitest suite: 10 files, 85 tests
-```
-
-The suite runs sequentially (`fileParallelism: false`, `singleFork: true`) and each test file boots an isolated app runtime/database/queue prefix via `startTestApp`. It expects local MongoDB (replica set) and Redis to be reachable at the URLs configured via `.env` / environment.
-
-Coverage map:
-
-| Suite | Tests | Covers |
-|---|---|---|
-| `m1_auth_errors` | 12 | Auth, JWT claims, error envelope, validation, 400 invalid ObjectIds, eval actors hook |
-| `m2_state_idempotency` | 14 | Idempotent order creation, totals/menu fallback/surge, order view/ownership, full FSM and role matrix |
-| `m3_locations_offline` | 5 | Location pipeline, no per-ping Mongo write, flusher bulkWrite + TTL, offline sweeper, scheduler cadence |
-| `m4_dispatch_races` | 9 | Async dispatch, offer list/expiry, atomic accept, concurrent accept race, capacity race, offline rider, retries backoff |
-| `m5_tracking_eta` | 6 | ETA formula, SSE Bearer/`?token=`, snapshot, event fan-out, monotonic ids, keepalive, throttle, subscription cleanup |
-| `m6_payment_webhook` | 9 | Raw-body HMAC, bad/expired signature, amount mismatch, idempotent replay, PAID + ACCEPTED + dispatch |
-| `m7_ai_support` | 8 | Seven delay reasons, deterministic tools, 7-key response, ownership, LLM tool-calling path, grounding guardrail, fallback |
-| `bonus_features` | 7 | B1 batching thresholds, B2 surge + widened radius, B3 sliding windows/headers/429/Retry-After |
-| `web_demo` | 4 | Website demo payment helper: auth/ownership, server-signed webhook → PAID + ACCEPTED, idempotent duplicate, cancelled/unknown orders, disabled 404 gate |
-| `eval_contract` | 11 | Black-box CP-0/CP-9 acceptance contract (health/docs/OpenAPI `$ref` resolution, website root 200 + `/demo` SPA fallback when built, exact actor shapes, status codes, SSE, cancellation matrix, eval disabled 404) |
-
-Run a single suite: `npx vitest run m4_dispatch_races`.
-
----
-
-## Deploying (Render) and Publishing (CP-12)
-
-> Local git commit is prepared (CP-11). Creating the GitHub repository and deploying to Render are intentionally left to you; nothing is pushed or deployed automatically. Render runs Node directly, so Docker/Compose is not required for deployment either.
-
-### 1. Publish to GitHub
-
-```bash
-# Create an empty repository on GitHub (pick one):
-gh repo create tomato-live --public --source=. --remote=origin --push
-# or create it in the GitHub UI and then:
-git remote add origin https://github.com/<your-user>/tomato-live.git
-git branch -M main
+git remote -v   # origin -> https://github.com/22Rupesh/order-tracking-engine.git
 git push -u origin main
 ```
 
@@ -511,32 +917,32 @@ Verify no secrets are tracked before pushing:
 
 ```bash
 # Bash
-git ls-files | grep -x '.env'   # must print nothing
+git ls-files | grep -x '.env'                    # must print nothing
 # PowerShell
-git ls-files | Select-String -Pattern '^\.env$'   # must print nothing
+git ls-files | Select-String -Pattern '^\.env$'  # must print nothing
 ```
 
 ### 2. Provision managed MongoDB + Redis
 
-- **MongoDB Atlas** (free M0 is a replica set): create a cluster, DB user, allow Render egress (or `0.0.0.0/0` for demo), copy URI:
+- **MongoDB Atlas** (free M0 is a replica set): create cluster + DB user, allow Render egress (or `0.0.0.0/0` for a demo), copy URI:
   `mongodb+srv://<user>:<pass>@<cluster>/tomato_live?retryWrites=true&w=majority`
-- **Redis** (Render Key Value, Upstash, etc.): must allow `maxmemory-policy noeviction` for BullMQ; copy the URL (`rediss://...` if TLS).
+- **Redis** (Render Key Value, Upstash, etc.): set `maxmemory-policy noeviction`; copy the URL (`rediss://...` if TLS).
 
 ### 3. Create the Render Web Service
 
-- New > Web Service, connect the GitHub repo (or use a `render.yaml` Blueprint).
-- Runtime: Node. Build command: `npm ci && npm run build`. Start command: `npm start`. Health check path: `/healthz`.
-- Render installs root + `client/` dependencies and builds the React SPA into `client/dist`, which Express serves at `/` and `/demo` (the site and the API share one service and origin — no CORS setup needed).
+- New > Web Service, connect `22Rupesh/order-tracking-engine`.
+- Runtime: **Node**. Build command: **`npm ci && npm run build`**. Start command: **`npm start`**. Health check path: **`/healthz`**.
+- Render installs root + `client/` dependencies and builds the React SPA into `client/dist`, served by Express at `/` and `/demo` on the same origin as the API.
 - Environment variables:
 
 | Key | Value |
 |---|---|
 | `NODE_ENV` | `production` |
 | `MONGODB_URI` | Atlas replica-set URI |
-| `REDIS_URL` | managed Redis URL |
+| `REDIS_URL` | Managed Redis URL (`noeviction`) |
 | `JWT_SECRET` | 32+ random characters |
-| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (or your secret) |
-| `ENABLE_EVAL_ACTORS` | `true` to enable the bundled website demo + eval harness (`/api/eval/actors`, `/api/web/demo/pay/:id`); `false` disables both (and the website demo will show a notice) |
+| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` (or your production secret; must match simulator/webhook clients) |
+| `ENABLE_EVAL_ACTORS` | `true` to enable `/api/eval/actors`, the `/demo` page and `/api/web/demo/pay/:id`; `false` disables both (the demo page shows a notice) |
 | `RUN_API` | `true` |
 | `RUN_WORKERS` | `true` |
 | `QUEUE_PREFIX` | `tomato` |
@@ -547,41 +953,94 @@ git ls-files | Select-String -Pattern '^\.env$'   # must print nothing
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-curl -I https://<your-service>.onrender.com/               # 200 text/html (website)
-curl -I https://<your-service>.onrender.com/docs           # 200 Swagger UI
+curl.exe -I https://<your-service>.onrender.com/               # 200 text/html (website)
+curl.exe -I https://<your-service>.onrender.com/docs           # 200 Swagger UI
 curl https://<your-service>.onrender.com/docs/openapi.json
 ```
 
-- Optional live smoke with the simulator:
+- Optional live smoke / simulator against the deployment:
 
 ```bash
+npm run smoke -- --url https://<your-service>.onrender.com
 npm run simulate -- --url https://<your-service>.onrender.com --riders 20 --orders 60 --duration 30
 ```
 
-Share the live base URL with the evaluator (CP-12 hand-off).
+Share the deployed base URL with the evaluator.
+
+---
+
+## Scripts Reference
+
+| Command | Description |
+|---|---|
+| `npm start` | Start API + SSE + BullMQ workers + maintenance schedulers |
+| `npm run dev` | Start with `node --watch` |
+| `npm run worker` | Worker-only process (`RUN_API=false`) |
+| `npm run local:up` | Start local Redis + MongoDB replica set without Docker (creates `.env` if missing) |
+| `npm run local:status` | Print Redis / MongoDB / API health; exits 1 when services are down |
+| `npm run local:down` | Stop only the services started by `npm run local:up` |
+| `npm run local:dev` | Run `local:up`, then start the server with `node --watch` |
+| `npm test` | Full Vitest suite (10 files / 85 tests, sequential isolated DBs) |
+| `npm run test:race` | Dispatch race suite only (`m4_dispatch_races`) |
+| `npm run lint` | ESLint over the repo |
+| `npm run smoke` | Live 20-check end-to-end smoke test against a running server (`-- --url <base>`) |
+| `npm run simulate -- [flags]` | Real-HTTP load simulator |
+| `npm run build` | Install client deps if needed + build the website into `client/dist` |
+| `npm run client:dev` | Vite dev server for the website on `:5173` (proxies API to `:4000`) |
+| `npm run client:install` / `client:build` | Install / build only the React client under `client/` |
 
 ---
 
 ## Troubleshooting
 
+### Setup and runtime
+
 | Symptom | Fix |
 |---|---|
-| Startup fails with transaction / replica set error | MongoDB must run as a replica set (`--replSet rs0` + `rs.initiate`), not standalone. |
-| Health `workers: false` or dispatch never runs | Ensure `RUN_WORKERS=true` in at least one process, and Redis is reachable. |
+| Startup fails with transaction / replica set error | MongoDB must run as a replica set (`--replSet rs0` + `rs.initiate`), not standalone. It must also be listed in `MONGODB_URI` with `?replicaSet=rs0`. |
+| `npm run local:up` says port 27017 is a standalone MongoDB | Stop it or set `MONGODB_URI` to a free port (e.g. `mongodb://127.0.0.1:27018/tomato_live?replicaSet=rs0`) in `.env` and rerun `npm run local:up`. |
 | `npm run local:up` says `redis-server was not found` | Put a portable Redis build under `.local/tools/redis/`, install Memurai/Redis, or set `REDIS_SERVER_BIN`. |
-| `npm run local:up` says port is a standalone MongoDB | Stop the standalone service or set `MONGODB_URI` to a free port (e.g. `27018`) and rerun `npm run local:up`; transactions require `--replSet`. |
+| `EADDRINUSE` on port 4000 | Another server is running. Stop it, or change `PORT` in `.env`. |
+| Health `workers: false` or dispatch never runs | Ensure `RUN_WORKERS=true` in at least one process and Redis is reachable. |
 | BullMQ warns about `maxRetriesPerRequest` | Code already sets `maxRetriesPerRequest: null` on the queue connection; don't replace it with the plain API Redis client. |
 | `TRANSACTION_ABORTED` / Redis `MISCONF` evictions | Set Redis `maxmemory-policy noeviction`. |
-| `/docs` redirects or UI is blank | This repo serves `/docs` directly with HTTP 200 and injects `<base href="/docs/">`; make sure you're on current code and hit `/docs/openapi.json` for the spec. |
-| `/` shows Swagger (302 to `/docs`) instead of the website | `client/dist` has not been built. Run `npm run build` (or `npm run client:install && npm run client:build`) and restart the server; the build output is gitignored. |
-| `/demo` says the demo kitchen is disabled (404 `NOT_FOUND`) | Set `ENABLE_EVAL_ACTORS=true` in `.env` and restart the server; `/api/eval/actors` and `/api/web/demo/pay/:id` are intentionally gated. |
-| `POST /api/eval/actors` returns 404 `NOT_FOUND` | Set `ENABLE_EVAL_ACTORS=true` on the server and restart. |
-| Webhook returns 401 `INVALID_SIGNATURE` | Sign `${t}.${rawBody}` exactly as sent (no re-serialization) with `PAYMENT_WEBHOOK_SECRET`. |
+| `/docs` redirects or UI is blank | This repo serves `/docs` directly with HTTP 200 and injects `<base href="/docs/">`; verify `/docs/openapi.json` returns the spec. |
+| `/` shows Swagger (302 to `/docs`) instead of the website | `client/dist` has not been built. Run `npm run build` and restart the server; build output is gitignored. |
+| `/demo` says the demo kitchen is disabled (`404 NOT_FOUND`) | Set `ENABLE_EVAL_ACTORS=true` in `.env` and restart the server; `/api/eval/actors` and `/api/web/demo/pay/:id` are intentionally gated. |
+| `POST /api/eval/actors` returns `404 NOT_FOUND` | Set `ENABLE_EVAL_ACTORS=true` in `.env` and restart. |
+| Webhook returns `401 INVALID_SIGNATURE` | Sign `${t}.${rawBody}` exactly as sent (no re-serialization) with `PAYMENT_WEBHOOK_SECRET`; system clock skew beyond `WEBHOOK_TOLERANCE_SECONDS` gives `WEBHOOK_TIMESTAMP_EXPIRED`. |
 | Simulator leaves unfinished orders | Increase `--drain-timeout-seconds` (offer timeouts can take up to 30 s) and ensure enough riders/capacity for the order rate. |
-| Simulator sees foreign offers | Use a fresh `--near-lat/--near-lng` (default is fresh area) or restart with a clean eval namespace; old online actors from prior runs may otherwise receive offers. |
+| Simulator sees foreign offers | Use a fresh `--near-lat/--near-lng` (default is a fresh area) or restart with a clean eval namespace; old online actors from prior runs may otherwise receive offers. |
+| Windows PowerShell `curl -I` fails | Use `curl.exe` (PowerShell's `curl` alias does not accept `-I`/`-H` the same way). |
+
+### Tests and smoke
+
+| Symptom | Fix |
+|---|---|
+| `npm test` has random failures in sweeper / scheduler / LLM timing tests | Stop any running `npm start`, `npm run dev`, `npm run worker` or stray `node server/src/server.js` process before running tests. The test suite needs exclusive access to local Redis hot keys. Check with `Get-Process node` (PowerShell) or `ps aux \| grep node`. |
+| Tests fail with `ECONNREFUSED 127.0.0.1:27017/27018` or `6379` | Redis/MongoDB are not running or `.env` points to the wrong ports. Run `npm run local:up` and check `npm run local:status`. |
+| Tests fail because MongoDB is not a replica set (`Transaction numbers are only allowed on a replica set member or mongos`) | Start MongoDB with `--replSet rs0` and run `rs.initiate` (use `npm run local:up` or Docker Compose). |
+| `npm run build` fails in `client/` | Delete `client/node_modules` and rerun `npm run build` (`npm --prefix client install` runs automatically). |
+| `npm run smoke` fails at eval actors with 404 | Server is not running with `ENABLE_EVAL_ACTORS=true` in the same environment (`.env`) as the server; restart the server. |
+| `npm run smoke` gets `429 RATE_LIMITED` on register | Per-IP auth limit (`RATE_LIMIT_AUTH_PER_MIN`, default 20/min) is exhausted. Wait for the 60 s window or restart the server/test window. |
+| `npm run smoke` times out waiting for an offer | Ensure `RUN_WORKERS=true` and Redis is reachable by the server. The smoke script seeds its own riders in a fresh random area each run, so earlier actors cannot intercept the offer; if it still times out, restart the server and rerun. |
+| `npm run local:status` exits 1 with API unreachable | The API server is not running (`npm start`) — expected when only Redis/Mongo are up. |
+
+---
+
+## Security Notes
+
+- **Never commit `.env`** or real secrets; `.gitignore` excludes `.env`, `.env.*` (except `.env.example`) and `.local/`. Use strong random `JWT_SECRET` (32+ chars) and a production `PAYMENT_WEBHOOK_SECRET`.
+- **Webhook integrity:** HMAC-SHA256 over exact raw request bytes (`${t}.${rawBody}`) with timestamp tolerance; amount verification and idempotency via unique event id. Signature checks happen before JSON parsing/validation.
+- **Eval seam:** `/api/eval/actors` and `/api/web/demo/pay/:id` are disabled unless `ENABLE_EVAL_ACTORS=true`. Set it `false` in production if you do not want the public eval/demo surface (the landing page and docs still work).
+- **Demo payment helper:** signs the deterministic payload server-side; `PAYMENT_WEBHOOK_SECRET` never reaches the browser. Requires authenticated owner customer or admin; already-paid orders return an idempotent duplicate without further state changes.
+- **Authorization:** order views/actions enforce ownership and role checks; rider endpoints require the matching rider (or admin); support requires the owning customer (or admin).
+- **Rate limits:** Redis sliding-window limits are active on auth, orders, support and rider locations (fail-open only if Redis errors).
+- **Money integrity:** totals, surge multipliers and delivery fees are always computed server-side; webhook amounts must match the stored order total within 0.01.
+- **Concurrency:** assignment/capacity changes happen only inside MongoDB transactions with conditional updates and unique indexes; never in untrusted client state.
 
 ---
 
 ## License
 
-Private evaluation project (`"private": true`). Do not commit secrets or `.env`.
+No license file is included in this repository. Add a `LICENSE` if you intend to redistribute or open-source it.

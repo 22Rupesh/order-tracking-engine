@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:race": "vitest run m4_dispatch_races",
     "simulate": "node scripts/simulator.js",
+    "smoke": "node scripts/smoke.js",
     "local:up": "node scripts/local-services.js up",
     "local:status": "node scripts/local-services.js status",
     "local:down": "node scripts/local-services.js down",
