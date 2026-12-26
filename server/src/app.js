@@ -59,6 +59,11 @@ export function buildApp(ctx) {
   app.get('/docs/', docsHtml);
   app.use('/docs', swaggerUi.serve, swaggerSetup);
 
+  // Friendly root URL: send browsers/curl to the interactive API docs.
+  app.get('/', (req, res) => {
+    res.redirect(302, '/docs');
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   // ---------------------------------------------------------------------------

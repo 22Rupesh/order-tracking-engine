@@ -235,6 +235,11 @@ describe('Evaluation contract (black-box acceptance)', () => {
     expect(docs.headers['content-type']).toMatch(/text\/html/);
     expect(docs.text.toLowerCase()).toContain('swagger');
 
+    // Root URL is a convenience redirect to the docs UI (never a 404 JSON error).
+    const root = await h.agent.get('/');
+    expect(root.status).toBe(302);
+    expect(root.headers.location).toBe('/docs');
+
     const specRes = await h.agent.get('/docs/openapi.json');
     expect(specRes.status).toBe(200);
     expect(specRes.headers['content-type']).toMatch(/application\/json/);
