@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Tomato Live - concurrency-safe order dispatch and live tracking backend with bundled website demo (MERN + Redis/BullMQ)",
+  "description": "Tomato Live - concurrency-safe order dispatch and live tracking backend with bundled ReactJS website demo (MERN + Redis/BullMQ)",
+  "license": "MIT",
   "engines": {
     "node": ">=20"
   },

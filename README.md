@@ -1,8 +1,18 @@
 # Tomato Live
 
-**Concurrency-safe food-delivery order dispatch, live tracking, payments and grounded AI support — plus a bundled interactive website.**
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![Frontend: ReactJS 19](https://img.shields.io/badge/Frontend-ReactJS%2019-61DAFB?logo=react&logoColor=20232A)](#tech-stack)
+[![Vite 8](https://img.shields.io/badge/Build-Vite%208-646CFF?logo=vite&logoColor=white)](#tech-stack)
+[![Node.js >= 20](https://img.shields.io/badge/Runtime-Node.js%20%3E%3D20-339933?logo=nodedotjs&logoColor=white)](#tech-stack)
+[![Express 5](https://img.shields.io/badge/API-Express%205-000000?logo=express&logoColor=white)](#tech-stack)
+[![MongoDB 8 + Mongoose 8](https://img.shields.io/badge/Database-MongoDB%208%20%2B%20Mongoose-47A248?logo=mongodb&logoColor=white)](#tech-stack)
+[![Redis + BullMQ 5](https://img.shields.io/badge/Cache%20%26%20Queue-Redis%20%2B%20BullMQ%205-DC382D?logo=redis&logoColor=white)](#tech-stack)
+[![OpenAPI 3.1 + Swagger](https://img.shields.io/badge/Docs-OpenAPI%203.1%20%2B%20Swagger-85EA2D?logo=swagger&logoColor=black)](#api-reference)
+[![Vitest 3 - 85 tests](https://img.shields.io/badge/Tests-Vitest%203%20%C2%B7%2085%20passing-6E9F18?logo=vitest&logoColor=white)](#testing--verification)
 
-Built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 replica set + Mongoose 8 (ACID transactions), Redis + BullMQ 5, Server-Sent Events, Zod, and React 19 + Vite 8**.
+**Concurrency-safe food-delivery order dispatch, live tracking, payments and grounded AI support — plus a bundled ReactJS 19 interactive website.**
+
+Built with **ReactJS 19 + React Router 7 + Vite 8** (frontend) and **Node.js (>= 20) + Express 5 (ESM) + MongoDB 8 replica set + Mongoose 8 (ACID transactions) + Redis + BullMQ 5 + Server-Sent Events + Zod** (backend).
 
 - **Repository:** <https://github.com/22Rupesh/order-tracking-engine>
 - **Product/API contract:** [`PRD.md`](./PRD.md)
@@ -10,6 +20,8 @@ Built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 replica set + Mongoose 
 
 | At a glance | Value |
 |---|---|
+| Frontend | **ReactJS 19** (JSX) + React Router 7 + Vite 8 SPA in `client/`, styled with hand-written CSS (no UI framework) |
+| Backend | Node.js `>= 20` + Express 5 + MongoDB 8 replica set + Mongoose 8 + Redis + BullMQ 5 (ESM JavaScript + JSDoc) |
 | API surface | 13 OpenAPI paths + 1 eval-gated website payment helper (intentionally outside OpenAPI) |
 | Website | React 19 SPA in `client/`, served by Express from `client/dist` at `/` (landing) and `/demo` (live order demo) |
 | Automated tests | **10 Vitest files / 85 tests** (sequential, isolated DB + queue prefix per file) plus ESLint |
@@ -25,19 +37,21 @@ Built with **Node.js (>= 20), Express 5 (ESM), MongoDB 8 replica set + Mongoose 
 1. [Overview](#overview)
 2. [System Architecture](#system-architecture)
 3. [Tech Stack](#tech-stack)
-4. [Project Layout](#project-layout)
-5. [Quick Start (From Fresh Clone)](#quick-start-from-fresh-clone)
-6. [Running the Service](#running-the-service)
-7. [Website & Interactive Demo](#website--interactive-demo)
-8. [Environment Variables](#environment-variables)
-9. [End-to-End Process Workflows](#end-to-end-process-workflows)
-10. [API Reference](#api-reference)
-11. [Testing & Verification](#testing--verification)
-12. [Load Simulator](#load-simulator)
-13. [Deploying to Render](#deploying-to-render)
-14. [Scripts Reference](#scripts-reference)
-15. [Troubleshooting](#troubleshooting)
-16. [Security Notes](#security-notes)
+4. [Tools & Technologies Used](#tools--technologies-used)
+5. [Project Layout](#project-layout)
+6. [Quick Start (From Fresh Clone)](#quick-start-from-fresh-clone)
+7. [Running the Service](#running-the-service)
+8. [Website & Interactive Demo](#website--interactive-demo)
+9. [Environment Variables](#environment-variables)
+10. [End-to-End Process Workflows](#end-to-end-process-workflows)
+11. [API Reference](#api-reference)
+12. [Testing & Verification](#testing--verification)
+13. [Load Simulator](#load-simulator)
+14. [Deploying to Render](#deploying-to-render)
+15. [Scripts Reference](#scripts-reference)
+16. [Troubleshooting](#troubleshooting)
+17. [Security Notes](#security-notes)
+18. [License](#license)
 
 ---
 
@@ -111,15 +125,51 @@ flowchart LR
 
 | Layer | Choice |
 |---|---|
-| Runtime | Node.js `>= 20` (ESM JavaScript + JSDoc), verified on Node 22.19.0 |
-| HTTP | Express 5, Zod validation, CORS |
+| **Frontend** | **ReactJS 19** (JSX, `react` + `react-dom`) + React Router 7 + Vite 8 in `client/`; hand-written CSS; served by Express from `client/dist` at `/` and `/demo` |
+| Backend runtime | Node.js `>= 20` (ESM JavaScript + JSDoc), verified on Node 22.19.0 |
+| HTTP API | Express 5, Zod 3 validation, CORS |
 | Database | MongoDB 8 replica set (required for transactions), Mongoose 8 |
-| Queue/cache | Redis 7.4+ / Valkey (verified on Redis 8.12.2), ioredis, BullMQ 5 |
+| Queue/cache | Redis 7.4+ / Valkey (verified on Redis 8.12.2), ioredis 5, BullMQ 5 |
 | Realtime | Server-Sent Events + Redis Pub/Sub |
-| Auth | jsonwebtoken (HS256), bcryptjs |
+| Auth | jsonwebtoken 9 (HS256), bcryptjs 3 |
 | Docs | swagger-ui-express + hand-authored OpenAPI 3.1 |
-| Tests/tooling | Vitest 3, Supertest, ESLint 9 |
-| Website | React 19 + React Router 7 + Vite 8 (`client/`), served by Express from `client/dist` |
+| AI support | Deterministic tool layer + optional OpenAI-compatible LLM (Groq `openai/gpt-oss-20b` default) |
+| Tests/tooling | Vitest 3, Supertest 7, ESLint 9 |
+| Deployment | Render Web Service + managed MongoDB/Redis (settings in [Deploying to Render](#deploying-to-render)) |
+| License | MIT ([`LICENSE`](./LICENSE)) |
+
+> **ReactJS vs JavaScript on GitHub:** GitHub's language bar uses Linguist, which classifies `.js` / `.jsx` files as JavaScript — React is a UI library, not a separate Linguist language. The frontend here is **ReactJS 19** (JSX in `client/src/`, see `client/package.json`), and the badges at the top plus the table below list ReactJS and every other tool used.
+
+---
+
+## Tools & Technologies Used
+
+| Tool / Library | Version (in repo) | Used for |
+|---|---|---|
+| **ReactJS** (`react`, `react-dom`) | `^19.3.1` | Frontend UI library for the `/` landing page and `/demo` live order demo (JSX) |
+| **React Router** (`react-router-dom`) | `^7.18.8` | Client-side routing between `/` and `/demo` |
+| **Vite** + `@vitejs/plugin-react` | `^8.4.6` + `^6.4.0` | React dev server (with API proxy), JSX transform and production build into `client/dist` |
+| **Node.js** | `>= 20` (verified 22.19.0) | Runtime for the API, SSE streams, BullMQ workers and scripts (ESM) |
+| **Express** | `^5.1.0` | HTTP API, SSE endpoints and static SPA serving |
+| **MongoDB** | 8.0 single-node replica set `rs0` | Durable data store and ACID transactions (orders, offers, assignments, capacity, payments) |
+| **Mongoose** | `^8.9.5` | Schemas, indexes, queries and transactions |
+| **Redis** | 7.4+ (verified 8.12.2) | GEO index, rider hot state, Pub/Sub, sorted-set rate limits and surge zones |
+| **ioredis** | `^5.4.2` | Redis client (including the BullMQ connection with `maxRetriesPerRequest: null`) |
+| **BullMQ** | `^5.34.0` | Async dispatch jobs, offer-timeout jobs, retries and repeatable maintenance schedulers |
+| **Zod** | `^3.24.1` | Request body/query validation and startup env validation |
+| **jsonwebtoken** | `^9.0.2` | HS256 JWT signing/verification (`sub`, `role`, `iat`, `exp`) |
+| **bcryptjs** | `^3.0.2` | Password hashing (bcrypt, cost 10) |
+| **swagger-ui-express** | `^5.0.1` | Swagger UI served at `/docs` from the repo's OpenAPI 3.1 spec |
+| **cors** | `^2.8.5` | CORS middleware for the API |
+| **dotenv** | `^16.4.7` | `.env` loading in the server, simulator and smoke script |
+| **Server-Sent Events** (browser + Node built-ins) | native | Live tracking stream (`/api/orders/:id/track`) with keepalives and monotonic ids |
+| **OpenAPI 3.1** | hand-authored (`server/src/docs/openapi.js`) | API contract at `/docs/openapi.json` (exactly 13 paths) |
+| **Vitest** | `^3.0.4` | Test runner (10 files / 85 tests, sequential fork) |
+| **Supertest** | `^7.0.0` | HTTP integration assertions in the test suites |
+| **ESLint** (`@eslint/js`, `globals`) | `^9.18.0`, `^15.14.0` | Static analysis (`npm run lint`, flat config) |
+| **Docker Compose** (optional) | `mongo:8.0`, `redis:7.4-alpine` | Optional infrastructure alternative; not required thanks to `npm run local:up` |
+| **OpenAI-compatible LLM API** (optional) | Groq `openai/gpt-oss-20b` default | Optional tool-calling layer for AI support when `LLM_API_KEY` is set; deterministic fallback otherwise |
+| **Render** | — | Target deployment platform for the single Node web service |
 
 ---
 
@@ -130,6 +180,7 @@ flowchart LR
 ├── AGENTS.md                  # Engineering + verification rules
 ├── PRD.md                     # Complete requirements / API / design contract
 ├── README.md
+├── LICENSE                    # MIT License (Copyright (c) 2026 22Rupesh)
 ├── docker-compose.yml         # Optional MongoDB 8 replica set (rs0) + Redis (noeviction)
 ├── .env.example               # All supported environment variables
 ├── .gitignore                 # Excludes .env, .local, node_modules, logs, dist, coverage
@@ -1043,4 +1094,8 @@ Share the deployed base URL with the evaluator.
 
 ## License
 
-No license file is included in this repository. Add a `LICENSE` if you intend to redistribute or open-source it.
+This project is licensed under the **MIT License** — see the [`LICENSE`](./LICENSE) file for the full text.
+
+Copyright (c) 2026 22Rupesh
+
+The MIT License permits use, copy, modification, merge, publication, distribution, sublicensing and/or sale of the software, provided the copyright notice and permission notice are included in all copies or substantial portions. The software is provided "as is", without warranty of any kind.

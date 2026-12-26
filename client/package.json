@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Tomato Live website: landing page + interactive live order demo",
+  "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
