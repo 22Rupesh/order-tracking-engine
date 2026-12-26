@@ -1,0 +1,41 @@
+{
+  "name": "tomato-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tomato Live - concurrency-safe order dispatch and live tracking backend (MERN + Redis/BullMQ)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node --watch server/src/server.js",
+    "start": "node server/src/server.js",
+    "worker": "node server/src/worker.js",
+    "test": "vitest run",
+    "test:race": "vitest run m4_dispatch_races",
+    "simulate": "node scripts/simulator.js",
+    "lint": "eslint .",
+    "client:install": "npm --prefix client install",
+    "client:build": "npm --prefix client run build"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "bullmq": "^5.34.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "ioredis": "^5.4.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.18.0",
+    "eslint": "^9.18.0",
+    "globals": "^15.14.0",
+    "mongodb-memory-server": "^10.1.2",
+    "supertest": "^7.0.0",
+    "vitest": "^3.0.4"
+  }
+}

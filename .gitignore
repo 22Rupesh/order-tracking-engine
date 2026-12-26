@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+client/node_modules/
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+!.env.test.example
+
+# Build & coverage
+coverage/
+dist/
+client/dist/
+*.log
+
+# Tooling / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.nyc_output/
+mongod-data/
+redis-data/
